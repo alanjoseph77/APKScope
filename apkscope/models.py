@@ -10,7 +10,11 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from apkscope.db import Base
 from apkscope.schemas import (
     AuthStyle,
+    CheckRunOut,
+    CheckRunStatus,
     DecompileResult,
+    FindingOut,
+    FindingSource,
     EndpointOut,
     HostOut,
     SecretFinding,
@@ -47,6 +51,8 @@ class Scan(Base):
     endpoints: Mapped[list[Endpoint]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
     hosts: Mapped[list[Host]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
     secrets: Mapped[list[Secret]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
+    findings: Mapped[list[Finding]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
+    check_runs: Mapped[list[CheckRun]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
 
     def summary(self) -> ScanSummary:
         return ScanSummary(
@@ -163,4 +169,78 @@ class Secret(Base):
             fingerprint=self.fingerprint,
             entropy=self.entropy,
             location=SourceLocation.model_validate(self.location),
+        )
+
+
+class Finding(Base):
+    __tablename__ = "findings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scan_id: Mapped[int] = _scan_fk()
+    source: Mapped[str] = mapped_column(String(10), index=True)
+    rule_id: Mapped[str] = mapped_column(String(64))
+    severity: Mapped[str] = mapped_column(String(10), index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    description: Mapped[str] = mapped_column(Text)
+    owasp: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    owasp_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    location: Mapped[str | None] = mapped_column(Text, nullable=True)
+    endpoint: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    recommendation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    check_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("check_runs.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+
+    @classmethod
+    def from_schema(cls, scan_id: int, f: FindingOut) -> Finding:
+        return cls(scan_id=scan_id, **f.model_dump(mode="json", exclude={"id"}))
+
+    def to_schema(self) -> FindingOut:
+        return FindingOut(
+            id=self.id,
+            source=FindingSource(self.source),
+            rule_id=self.rule_id,
+            severity=Severity(self.severity),
+            title=self.title,
+            description=self.description,
+            owasp=self.owasp,
+            owasp_name=self.owasp_name,
+            location=self.location,
+            endpoint=self.endpoint,
+            evidence=self.evidence or {},
+            recommendation=self.recommendation,
+            check_run_id=self.check_run_id,
+        )
+
+
+class CheckRun(Base):
+    __tablename__ = "check_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scan_id: Mapped[int] = _scan_fk()
+    status: Mapped[str] = mapped_column(String(10), default=CheckRunStatus.queued.value)
+    hosts: Mapped[list] = mapped_column(JSON, default=list)
+    checks: Mapped[list] = mapped_column(JSON, default=list)
+    config: Mapped[dict] = mapped_column(JSON, default=dict)  # never includes the auth header value
+    requests_sent: Mapped[int] = mapped_column(Integer, default=0)
+    findings_count: Mapped[int] = mapped_column(Integer, default=0)
+    log: Mapped[list] = mapped_column(JSON, default=list)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    def to_schema(self) -> CheckRunOut:
+        return CheckRunOut(
+            id=self.id,
+            scan_id=self.scan_id,
+            status=CheckRunStatus(self.status),
+            hosts=self.hosts or [],
+            checks=self.checks or [],
+            requests_sent=self.requests_sent,
+            findings=self.findings_count,
+            log=self.log or [],
+            error=self.error,
+            created_at=self.created_at,
+            finished_at=self.finished_at,
         )

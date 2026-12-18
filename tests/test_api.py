@@ -131,3 +131,57 @@ def test_inventory_endpoints(code_client, code_tree):
     assert code_client.get("/api/scans/999/endpoints").status_code == 404
     # Delete cascades
     assert code_client.delete(f"/api/scans/{scan_id}").status_code == 204
+
+
+def test_active_checks_flow(code_client, code_tree, monkeypatch):
+    import functools
+
+    import httpx
+
+    from apkscope.checks import service
+
+    requests = []
+
+    def fake_api(request):
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True}, headers={"strict-transport-security": "max-age=1"})
+
+    monkeypatch.setattr(
+        "apkscope.api.routes.checks.execute_run",
+        functools.partial(service.execute_run, transport=httpx.MockTransport(fake_api)),
+    )
+    scan_id = code_client.post("/api/scans", files={"file": ("a.apk", code_tree["apk"].read_bytes())}).json()["id"]
+    host = next(h for h in code_client.get(f"/api/scans/{scan_id}/hosts").json() if h["host"] == "api.example-shop.io")
+    body = {"host_ids": [host["id"]], "delay_ms": 0, "burst_size": 5, "checks": ["missing_auth", "rate_limit"]}
+
+    # Nothing runs against an unconfirmed host.
+    r = code_client.post(f"/api/scans/{scan_id}/checks", json=body)
+    assert r.status_code == 403
+    assert requests == []
+
+    # Confirming requires an explicit authorisation statement.
+    assert code_client.post(f"/api/scans/{scan_id}/hosts/{host['id']}/confirm", json={"confirmed": True}).status_code == 400
+    r = code_client.post(f"/api/scans/{scan_id}/hosts/{host['id']}/confirm", json={"confirmed": True, "authorised": True})
+    assert r.json()["confirmed"] is True
+
+    r = code_client.post(f"/api/scans/{scan_id}/checks", json={**body, "auth_header": "Authorization: Bearer secret-test-token"})
+    assert r.status_code == 202, r.text
+    run = code_client.get(f"/api/scans/{scan_id}/checks/{r.json()['id']}").json()
+    assert run["status"] == "done", run
+    assert run["requests_sent"] == len(requests) > 0
+    assert {req.url.host for req in requests} == {"api.example-shop.io"}
+    assert run["findings"] >= 2  # answers without auth + no rate limiting
+
+    # The auth header is used but never stored.
+    import sqlite3
+
+    from apkscope.config import get_settings
+
+    con = sqlite3.connect(get_settings().data_dir / "apkscope.db")
+    dump = "\n".join(con.iterdump())
+    assert "secret-test-token" not in dump
+
+    # Confirmation survives a re-run of extraction.
+    code_client.post(f"/api/scans/{scan_id}/rerun")
+    again = next(h for h in code_client.get(f"/api/scans/{scan_id}/hosts").json() if h["host"] == "api.example-shop.io")
+    assert again["confirmed"] is True

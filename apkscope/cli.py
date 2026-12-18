@@ -26,6 +26,41 @@ SEVERITY_STYLE = {
 SEVERITY_ORDER = [Severity.critical, Severity.high, Severity.medium, Severity.low, Severity.info]
 
 
+def _print_inventory(endpoints, hosts, secrets, limit: int = 40) -> None:
+    if hosts:
+        t = Table(title=f"Hosts ({len(hosts)})")
+        for col in ("Host", "Schemes", "Endpoints", "Non-prod"):
+            t.add_column(col)
+        for h in hosts:
+            t.add_row(h.host, ",".join(h.schemes), str(h.endpoint_count), "[yellow]yes[/yellow]" if h.non_production else "")
+        console.print(t)
+    api = [e for e in endpoints if e.likely_api]
+    if api:
+        t = Table(title=f"API endpoints ({len(api)} of {len(endpoints)} URLs)")
+        t.add_column("Method")
+        t.add_column("URL", overflow="fold")
+        t.add_column("Auth")
+        t.add_column("Found in", overflow="fold")
+        for e in api[:limit]:
+            o = e.occurrences[0] if e.occurrences else None
+            where = f"{o.file.rsplit('/', 1)[-1]}:{o.line}" if o else ""
+            if len(e.occurrences) > 1:
+                where += f" (+{len(e.occurrences) - 1})"
+            t.add_row(e.method, e.url, e.auth_style.value, where)
+        console.print(t)
+        if len(api) > limit:
+            console.print(f"[dim]… {len(api) - limit} more; use --json or the API for the full list[/dim]")
+    if secrets:
+        t = Table(title=f"Hardcoded secrets ({len(secrets)})")
+        t.add_column("Severity")
+        t.add_column("Type")
+        t.add_column("Value (redacted)", overflow="fold")
+        t.add_column("Where", overflow="fold")
+        for x in sorted(secrets, key=lambda i: SEVERITY_ORDER.index(i.severity)):
+            t.add_row(f"[{SEVERITY_STYLE[x.severity]}]{x.severity.value}[/]", x.title, x.redacted, f"{x.location.file}:{x.location.line}")
+        console.print(t)
+
+
 def _print_detail(d: ScanDetail) -> None:
     console.rule(f"[bold]APKScope scan #{d.id}[/bold]  {d.filename}")
     console.print(f"SHA-256  {d.sha256}\nStatus   {d.status.value}")
@@ -104,9 +139,9 @@ def scan(
     output: Path | None = typer.Option(None, "--output", "-o", help="Write the full result as JSON"),
     as_json: bool = typer.Option(False, "--json", help="Print JSON to stdout instead of tables"),
 ) -> None:
-    """Analyse an APK: manifest (androguard) and decompilation (jadx)."""
+    """Analyse an APK: manifest, decompilation, API endpoints and secrets."""
     from apkscope.db import init_db
-    from apkscope.pipeline import create_scan, run_scan
+    from apkscope.pipeline import create_scan, get_inventory, run_scan
     from apkscope.storage import UploadError
 
     init_db()
@@ -123,13 +158,18 @@ def scan(
         with console.status("Analysing manifest" + (" and decompiling with jadx" if decompile else "") + "…"):
             detail = run_scan(new.id, do_decompile=decompile)
 
+    endpoints, hosts, secrets = get_inventory(new.id)
     payload = detail.model_dump(mode="json")
+    payload["hosts"] = [h.model_dump(mode="json") for h in hosts]
+    payload["endpoints"] = [e.model_dump(mode="json") for e in endpoints]
+    payload["secrets"] = [x.model_dump(mode="json") for x in secrets]
     if output:
         output.write_text(json.dumps(payload, indent=2))
     if as_json:
         typer.echo(json.dumps(payload, indent=2))
     else:
         _print_detail(detail)
+        _print_inventory(endpoints, hosts, secrets)
         if output:
             console.print(f"\nJSON written to {output}")
     if detail.status.value == "failed":

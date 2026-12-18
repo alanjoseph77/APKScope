@@ -65,3 +65,18 @@ def test_check_requires_confirmed_host(tmp_path, isolated_settings, monkeypatch,
     assert r.exit_code == 2
     r = runner.invoke(app, ["confirm", str(scan_id), "api.example-shop.io", "--i-am-authorised"])
     assert r.exit_code == 0 and "confirmed" in r.output
+
+
+def test_report_command(tmp_path, isolated_settings, monkeypatch):
+    monkeypatch.setattr("apkscope.pipeline.analyze_apk", lambda _p: analyze_manifest_xml(manifest('<application android:debuggable="true"/>')))
+    apk = tmp_path / "x.apk"
+    apk.write_bytes(fake_apk_bytes())
+    pdf = tmp_path / "scan.pdf"
+    r = runner.invoke(app, ["scan", str(apk), "--no-decompile", "--pdf", str(pdf)])
+    assert r.exit_code == 0, r.output
+    assert pdf.read_bytes().startswith(b"%PDF")
+    out = tmp_path / "r.json"
+    r = runner.invoke(app, ["report", "1", "-f", "json", "-o", str(out)])
+    assert r.exit_code == 0, r.output
+    assert json.loads(out.read_text())["findings"][0]["rule_id"] == "MANIFEST_DEBUGGABLE"
+    assert runner.invoke(app, ["report", "1", "-f", "xml"]).exit_code == 2

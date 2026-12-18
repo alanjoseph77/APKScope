@@ -138,8 +138,9 @@ def scan(
     decompile: bool = typer.Option(True, "--decompile/--no-decompile", help="Run jadx"),
     output: Path | None = typer.Option(None, "--output", "-o", help="Write the full result as JSON"),
     as_json: bool = typer.Option(False, "--json", help="Print JSON to stdout instead of tables"),
+    pdf: Path | None = typer.Option(None, "--pdf", help="Also write the PDF report here"),
 ) -> None:
-    """Analyse an APK: manifest, decompilation, API endpoints and secrets."""
+    """Analyse an APK: manifest, decompilation, API endpoints, secrets and static findings."""
     from apkscope.db import init_db
     from apkscope.pipeline import create_scan, get_inventory, run_scan
     from apkscope.storage import UploadError
@@ -165,13 +166,21 @@ def scan(
     payload["secrets"] = [x.model_dump(mode="json") for x in secrets]
     if output:
         output.write_text(json.dumps(payload, indent=2))
+    if pdf:
+        from apkscope.pipeline import get_report
+        from apkscope.reporting.pdf import render_pdf
+
+        pdf.write_bytes(render_pdf(get_report(new.id)))
     if as_json:
         typer.echo(json.dumps(payload, indent=2))
     else:
         _print_detail(detail)
         _print_inventory(endpoints, hosts, secrets)
+        console.print(f"\nScan id: {new.id}. Full report: apkscope report {new.id} --format pdf")
         if output:
-            console.print(f"\nJSON written to {output}")
+            console.print(f"JSON written to {output}")
+        if pdf:
+            console.print(f"PDF written to {pdf}")
     if detail.status.value == "failed":
         raise typer.Exit(1)
 
@@ -263,6 +272,35 @@ def check(
         raise typer.Exit(1)
     console.print(f"Run #{result.id}: {result.requests_sent} requests, {result.findings} finding(s). "
                   f"See `apkscope report {scan_id}`.")
+
+
+@app.command()
+def report(
+    scan_id: int = typer.Argument(...),
+    fmt: str = typer.Option("json", "--format", "-f", help="json or pdf"),
+    output: Path | None = typer.Option(None, "--output", "-o", help="File to write (default: apkscope-<id>.<fmt>)"),
+) -> None:
+    """Export the full report (findings, evidence, fixes, endpoints) as JSON or PDF."""
+    from apkscope.db import init_db
+    from apkscope.pipeline import get_report
+    from apkscope.reporting.pdf import render_pdf
+
+    init_db()
+    if fmt not in ("json", "pdf"):
+        console.print("[red]--format must be json or pdf[/red]")
+        raise typer.Exit(2)
+    try:
+        rep = get_report(scan_id)
+    except LookupError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    output = output or Path(f"apkscope-{scan_id}.{fmt}")
+    if fmt == "pdf":
+        output.write_bytes(render_pdf(rep))
+    else:
+        output.write_text(rep.model_dump_json(indent=2))
+    counts = ", ".join(f"{n} {s}" for s, n in rep.severity_counts.items() if n)
+    console.print(f"{len(rep.findings)} findings ({counts or 'none'}) → {output}")
 
 
 @app.command()

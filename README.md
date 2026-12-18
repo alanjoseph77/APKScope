@@ -1,37 +1,55 @@
 # APKScope
 
-APKScope analyses an Android APK and the server APIs it talks to. It decompiles the app,
-reads its manifest, pulls out the backend endpoints and secrets the code contains, and
-(only when you ask it to, against hosts you confirm) runs active API checks mapped to the
-OWASP API Security Top 10 (2023).
+APKScope analyses an Android APK and the server APIs it talks to. It decompiles the app
+with jadx, reads the manifest with androguard, pulls out the backend endpoints and hardcoded
+secrets, builds an endpoint inventory, and (only when you ask, against hosts you confirm)
+runs active API checks mapped to the **OWASP API Security Top 10 (2023)**. Results come out
+as a severity-ranked report in JSON or PDF, through a CLI or a React dashboard.
 
-> **Ethics and legal note.** APKScope is for security research on apps you own or are
-> explicitly authorised to test. Decompiling and probing third-party apps or servers
-> without permission may break the law (e.g. computer misuse and copyright statutes) and
-> the app's terms. Active checks are off by default, run only against hosts you confirm,
-> and only when you press **Run**. You are responsible for staying within your scope.
+> ## Ethics and legal note
+>
+> APKScope is for security research on apps **you own or are explicitly authorised to test**.
+> Decompiling apps and probing servers without permission may break computer-misuse and
+> copyright laws and the app's terms of service.
+>
+> - Static analysis (features 1 to 3) never contacts the app's servers.
+> - Active checks are **off by default**. They run only against hosts you confirm (with an
+>   explicit "I am authorised" statement) and only when you press **Run** or run
+>   `apkscope check`.
+> - Active checks send **only GET, HEAD and OPTIONS** requests, so they cannot create,
+>   change or delete data. They respect a hard request budget and a delay between requests,
+>   and never follow redirects to other hosts.
+> - Auth headers you supply for a test account are used in memory and **never stored**.
+> - Secrets are **redacted** everywhere APKScope stores or shows them.
+>
+> Findings are leads to verify, not proof of exploitability. You are responsible for staying
+> within your scope.
 
-## Status
+## Features
 
-| # | Feature | Status |
-|---|---------|--------|
-| 1 | Upload, jadx decompilation, androguard manifest analysis | **Done** |
-| 2 | API extraction (Retrofit, OkHttp, Volley, RN fetch/axios), secrets (regex + entropy) | Planned |
-| 3 | Endpoint inventory (host, path, method, auth style, file:line) | Planned |
-| 4 | Opt-in active checks mapped to OWASP API Top 10 (2023) | Planned |
-| 5 | Report with severity, evidence, fixes; JSON + PDF export | Planned |
-| 6 | React + Vite dashboard | Planned |
+| # | Feature | Where |
+|---|---------|-------|
+| 1 | Upload an APK, decompile with jadx, read the manifest with androguard: package, permissions, exported components, deep links, network security config, cleartext traffic | `analysis/` |
+| 2 | Extract server API details: base URLs, paths and methods from Retrofit, OkHttp, Volley and React Native `fetch`/`axios` bundles (Hermes too); hardcoded keys, tokens and secrets (provider regexes + entropy check) | `extraction/` |
+| 3 | Endpoint inventory: host, path, method, guessed auth (Bearer, API key, Basic, none) with evidence, every file:line | `inventory.py` |
+| 4 | Active checks on confirmed hosts: missing auth, BOLA (ID swap), rate limiting, verbose errors, CORS, HTTP vs HTTPS | `checks/` |
+| 5 | Report with severity, OWASP category, evidence and fix advice, exported as JSON and PDF | `reporting/` |
+| 6 | Dashboard: upload, endpoint table with filters, host confirmation and check runner, findings, report download | `frontend/` |
 
 ## Setup
 
-Requirements: Python 3.11+, Java 11+ (for jadx), the jadx CLI.
+Requirements: Python 3.11+, Java 11+ (for jadx), Node 18+ (only to build the dashboard).
 
 ```bash
+git clone https://github.com/alanjoseph77/APKScope.git && cd APKScope
 python3.11 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-./scripts/install_jadx.sh            # installs jadx into ./tools/jadx
+./scripts/install_jadx.sh                    # installs jadx into ./tools/jadx
 export PATH="$PWD/tools/jadx/bin:$PATH"
-apkscope doctor                      # checks jadx, java and the data dir
+apkscope doctor                              # checks jadx, java and the data dir
+
+# Dashboard (optional): build once, then `apkscope serve` serves it at /
+cd frontend && npm ci && npm run build && cd ..
 ```
 
 Settings come from `APKSCOPE_*` environment variables (or a `.env` file):
@@ -44,116 +62,163 @@ Settings come from `APKSCOPE_*` environment variables (or a `.env` file):
 | `APKSCOPE_JADX_THREADS` | `4` | jadx `--threads-count` |
 | `APKSCOPE_JADX_EXTRA_ARGS` | `[]` | JSON list, e.g. `'["--deobf"]'` |
 | `APKSCOPE_MAX_UPLOAD_MB` | `300` | Upload size limit |
+| `APKSCOPE_FRONTEND_DIR` | `frontend/dist` | Built dashboard served at `/` |
 
 ### Docker
 
+The image builds the dashboard, installs jadx and a JRE, and runs as a non-root user.
+
 ```bash
 docker build -t apkscope .
-docker run --rm -p 8000:8000 -v apkscope-data:/data apkscope          # API on :8000
+docker run --rm -p 8000:8000 -v apkscope-data:/data apkscope            # dashboard + API on :8000
 docker run --rm -v "$PWD:/work" -v apkscope-data:/data apkscope scan /work/app.apk
 ```
 
 ## Usage
 
+### Dashboard
+
+`apkscope serve` and open http://127.0.0.1:8000. For frontend development run
+`npm run dev` in `frontend/` (Vite on :5173, proxying `/api` to :8000).
+
+| Endpoints | Hosts & active checks | Findings |
+|---|---|---|
+| ![Endpoints](docs/dashboard-endpoints.png) | ![Hosts](docs/dashboard-hosts.png) | ![Findings](docs/dashboard-findings.png) |
+
 ### CLI
 
 ```bash
-apkscope scan app.apk                    # manifest + jadx, pretty tables
-apkscope scan app.apk --no-decompile     # manifest only (seconds)
-apkscope scan app.apk -o result.json     # also write the full result as JSON
-apkscope scan app.apk --json | jq .manifest.issues
-apkscope serve --port 8000               # API + Swagger UI at http://127.0.0.1:8000/docs
+apkscope scan app.apk                         # manifest, jadx, endpoints, secrets, static findings
+apkscope scan app.apk --no-decompile          # manifest + JS bundles only (seconds)
+apkscope scan app.apk -o result.json --pdf report.pdf
+apkscope scan app.apk --json | jq '.endpoints[] | select(.likely_api) | .method + " " + .host + .path'
+
+apkscope hosts 1                              # hosts found in scan #1
+apkscope confirm 1 api.example.com --i-am-authorised
+apkscope check 1 -H api.example.com --auth-header "Authorization: Bearer <test-account-token>"
+apkscope report 1 --format pdf -o report.pdf
+apkscope serve --port 8000                    # dashboard at /, Swagger UI at /docs
 ```
 
 ### API
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/scans?decompile=true` | Upload an APK (multipart field `file`). Returns `202` and the scan; work runs in the background |
-| `GET` | `/api/scans` | List scans |
-| `GET` | `/api/scans/{id}` | Status, manifest report, decompilation summary |
-| `GET` | `/api/scans/{id}/manifest` | Manifest report only (`409` until ready) |
-| `POST` | `/api/scans/{id}/rerun` | Run the pipeline again |
-| `DELETE` | `/api/scans/{id}` | Delete the scan, its jadx output and (if unused) the APK |
+| `POST` | `/api/scans?decompile=true` | Upload an APK (multipart `file`); returns `202`, work runs in the background |
+| `GET` | `/api/scans`, `/api/scans/{id}` | List scans; status, manifest, decompile and extraction stats |
+| `POST` | `/api/scans/{id}/rerun` | Re-run the static pipeline (host confirmations are kept) |
+| `DELETE` | `/api/scans/{id}` | Delete a scan and everything derived from it |
+| `GET` | `/api/scans/{id}/endpoints` | Inventory; filters `host`, `method`, `auth`, `source`, `likely_api`, `q` |
+| `GET` | `/api/scans/{id}/hosts`, `/secrets` | Hosts (with confirmation state) and redacted secrets |
+| `POST` | `/api/scans/{id}/hosts/{host_id}/confirm` | `{"confirmed": true, "authorised": true}` |
+| `POST` | `/api/scans/{id}/checks` | Start active checks on confirmed hosts (`403` otherwise) |
+| `GET` | `/api/scans/{id}/checks[/{run_id}]` | Run status, request count, log |
+| `GET` | `/api/scans/{id}/findings` | Findings; filters `source`, `severity`, `owasp` |
+| `GET` | `/api/scans/{id}/report.json`, `/report.pdf` | Report downloads |
 | `GET` | `/api/health` | Version and jadx availability |
 
-```bash
-curl -F file=@app.apk http://127.0.0.1:8000/api/scans
-curl http://127.0.0.1:8000/api/scans/1 | jq '.status, .manifest.issues[].id'
+## How it works
+
+### Static analysis
+
+- **Manifest** (androguard): exported state is resolved the way Android does it (explicit
+  flag, implied by an intent filter, pre-API-17 provider default). Cleartext traffic is
+  resolved in platform order: network security config, then `usesCleartextTraffic`, then
+  the target-SDK default. The `@xml/...` config reference is resolved through the resource
+  table, so obfuscated resource names still work.
+- **Sources**: app code from jadx (`--show-bad-code --no-imports`), skipping well-known
+  library packages; `strings.xml` and raw config files; JS bundles read straight from
+  `assets/` (Hermes bytecode is reduced to its string table).
+- **API calls**: Retrofit annotations (including `@HTTP`, `@Headers`, `@Header`, `@Query`),
+  OkHttp `Request.Builder` chains (method from `.post()`/`.method()`), Volley request
+  constructors (numeric method codes), `fetch`, `axios.<verb>`, `axios.create({baseURL})`
+  instances and `{url, method}` configs. String concatenation is resolved through constants
+  across files (`ApiConfig.BASE_URL + "users/" + id` becomes `https://…/users/{id}`).
+- **Auth guess**: call-site evidence (`Authorization`/`X-Api-Key` headers, `api_key` query
+  params, `Bearer`/`Basic` values) wins; otherwise auth added by an OkHttp interceptor or
+  axios interceptor applies.
+- **Secrets**: provider patterns (AWS, Stripe, GitHub, Slack, SendGrid, Twilio, Mailgun,
+  Google, FCM, JWTs, private keys, credentials in URLs) plus a generic `key = "value"` rule
+  that requires Shannon entropy of at least 3.5 and drops placeholders.
+
+### Active checks
+
+| Check | OWASP API 2023 | What it does |
+|---|---|---|
+| `transport` | API8 Security Misconfiguration | Requests `http://`; flags a non-redirecting answer, and missing HSTS on HTTPS |
+| `missing_auth` | API2 Broken Authentication | Calls endpoints the app authenticates, without credentials; flags 2xx with a body |
+| `bola` | API1 Broken Object Level Authorization | With your test-account header, requests adjacent IDs; flags two different 2xx JSON objects |
+| `cors` | API8 Security Misconfiguration | Sends a foreign `Origin`; flags reflection or `null`, rated high with credentials |
+| `verbose_errors` | API8 Security Misconfiguration | Sends malformed IDs and unknown paths; matches stack traces, SQL errors and debug pages |
+| `rate_limit` | API4 Unrestricted Resource Consumption | Sends a short burst; flags no 429 and no rate-limit headers |
+
+Only `GET`/`UNKNOWN` endpoints are requested directly; endpoints with other methods are
+used only for an `OPTIONS` CORS preflight. Static findings add API2 (hardcoded secrets),
+API8 (cleartext endpoints and transport config) and API9 (non-production hosts in a release
+build).
+
+## Sample output
+
+Endpoint inventory and secrets from `apkscope scan` (the test fixture app):
+
+```
+                           Hosts (5)                            
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━┓
+┃ Host                        ┃ Schemes ┃ Endpoints ┃ Non-prod ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━┩
+│ api.example-shop.io         │ https   │ 7         │          │
+│ rn.example-shop.io          │ https   │ 4         │          │
+│ help.example-shop.io        │ https   │ 1         │          │
+│ legacy.example-shop.io      │ http    │ 1         │          │
+│ staging-api.example-shop.io │ https   │ 1         │ yes      │
+└─────────────────────────────┴─────────┴───────────┴──────────┘
+                                  API endpoints (13 of 14 URLs)                                  
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Method ┃ URL                                               ┃ Auth    ┃ Found in               ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ GET    │ https://api.example-shop.io/v1/cart/{id}          │ bearer  │ NetworkModule.java:28  │
+│ POST   │ https://api.example-shop.io/v1/feedback           │ bearer  │ NetworkModule.java:27  │
+│ POST   │ https://api.example-shop.io/v1/login              │ bearer  │ ApiService.java:8      │
+│ DELETE │ https://api.example-shop.io/v1/orders/{orderId}   │ bearer  │ ApiService.java:15     │
+│ GET    │ https://api.example-shop.io/v1/products           │ api_key │ ApiService.java:12     │
+│ GET    │ https://api.example-shop.io/v1/users/{id}         │ bearer  │ ApiService.java:5      │
+│ POST   │ https://api.example-shop.io/v2/ping/{userId}      │ bearer  │ NetworkModule.java:21  │
+│ GET    │ http://legacy.example-shop.io/status              │ bearer  │ NetworkModule.java:22  │
+│ GET    │ https://rn.example-shop.io/api/v3/feed            │ bearer  │ index.android.bundle:2 │
+│ POST   │ https://rn.example-shop.io/api/v3/items/{id}/like │ bearer  │ index.android.bundle:2 │
 ```
 
-## What feature 1 reports
+One finding from `apkscope report 1` (JSON):
 
-From the manifest (androguard):
-
-- package, version, min/target SDK, app label
-- permissions with protection level (normal / dangerous / signature), and custom permissions the app declares
-- every activity, activity-alias, service, receiver and provider, whether it is exported and **why**
-  (explicit flag, implied by an intent filter, or the pre-API-17 provider default), its guarding
-  permission(s), provider authorities and intent filters
-- deep links (`scheme://host/path` from VIEW + BROWSABLE filters), noting App Links (`autoVerify`)
-- cleartext traffic: the explicit `usesCleartextTraffic` flag **and** the effective result after
-  applying the network security config and the target-SDK default (blocked from API 28)
-- the network security config itself: base-config, domain-configs (nested too), trust anchors,
-  certificate pins and expiry, debug-overrides. The `@xml/...` reference is resolved through the
-  resource table, so renamed/obfuscated resource files are found.
-
-Static issues raised now (folded into the full findings model in feature 5):
-
-| Rule | Severity |
-|---|---|
-| `MANIFEST_DEBUGGABLE` | high |
-| `MANIFEST_CLEARTEXT_ALLOWED` | high if set explicitly, medium if by SDK default |
-| `NSC_BASE_CLEARTEXT` | high |
-| `NSC_DOMAIN_CLEARTEXT`, `NSC_TRUSTS_USER_CA`, `MANIFEST_TRUSTS_USER_CA_BY_DEFAULT` | medium |
-| `MANIFEST_EXPORTED_UNPROTECTED` | high (provider), medium (service/receiver), low (activity; launcher skipped) |
-| `MANIFEST_WEAK_COMPONENT_PERMISSION`, `MANIFEST_ALLOW_BACKUP`, `NSC_PINS_EXPIRED` | low |
-| `NSC_SINGLE_PIN` | info |
-
-From jadx: Java source count, error count, duration and output paths. jadx often exits
-non-zero while still producing usable code; APKScope keeps the output and reports
-"finished with N errors; output is usable". JS bundles in `assets/` are listed too, flagged
-when they are Hermes bytecode, since React Native apps keep their API calls there.
-
-### Sample output
-
-```
-───────────────────────────────────── APKScope scan #1  a2dp.Vol_137.apk ─────────────────────────────────────
-SHA-256  fb913cccb0957c5b52caea48c3ef7a3ce1d616219b47eed65482097920fe8cc5
-Status   done
-
-a2dp.Vol  A2DP Volume  v2.12.9.2 (137)
-minSdk 15  targetSdk 25  debuggable False  allowBackup True
-Cleartext HTTP: allowed  (platform default for targetSdk 25)
-
-Permissions: 17 (7 dangerous)
-  • android.permission.RECEIVE_SMS
-  • android.permission.READ_CONTACTS
-  • android.permission.ACCESS_COARSE_LOCATION
-  • android.permission.ACCESS_FINE_LOCATION
-  • android.permission.WRITE_EXTERNAL_STORAGE
-  • android.permission.READ_PHONE_STATE
-  • android.permission.GET_ACCOUNTS
-                                           Exported components (4)                                            
-┏━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ Type     ┃ Name                         ┃ Why           ┃ Permission                                       ┃
-┡━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ activity │ a2dp.Vol.main                │ intent-filter │ none                                             │
-│ service  │ a2dp.Vol.NotificationCatcher │ intent-filter │ android.permission.BIND_NOTIFICATION_LISTENER_S… │
-│ receiver │ a2dp.Vol.Starter             │ intent-filter │ none                                             │
-│ receiver │ a2dp.Vol.Widget              │ intent-filter │ none                                             │
-└──────────┴──────────────────────────────┴───────────────┴──────────────────────────────────────────────────┘
-                                           Static issues (4)                                            
-┏━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┓
-┃ Severity ┃ Rule                          ┃ Title                                  ┃ Where            ┃
-┡━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━┩
-│ medium   │ MANIFEST_CLEARTEXT_ALLOWED    │ Cleartext HTTP traffic allowed         │ application      │
-│ medium   │ MANIFEST_EXPORTED_UNPROTECTED │ Exported receiver without a permission │ a2dp.Vol.Starter │
-│ medium   │ MANIFEST_EXPORTED_UNPROTECTED │ Exported receiver without a permission │ a2dp.Vol.Widget  │
-│ low      │ MANIFEST_ALLOW_BACKUP         │ App data can be backed up              │ application      │
-└──────────┴───────────────────────────────┴────────────────────────────────────────┴──────────────────┘
-
-Decompiled 508 Java files in 6.29s (jadx 1.5.7) → data/decompiled/1
+```json
+{
+  "id": 19,
+  "source": "active",
+  "rule_id": "ACTIVE_CORS_MISCONFIG",
+  "severity": "high",
+  "title": "CORS policy trusts any origin with credentials",
+  "description": "The server reflects an arbitrary Origin and allows credentials, so any website a user visits can make authenticated requests and read the responses.",
+  "owasp": "API8:2023",
+  "owasp_name": "Security Misconfiguration",
+  "location": "https://api.example-shop.io/v1/cart/1",
+  "endpoint": "https://api.example-shop.io/v1/cart/1",
+  "evidence": {
+    "response": {
+      "request": "GET https://api.example-shop.io/v1/cart/1",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "access-control-allow-origin": "https://apkscope-cors-probe.invalid",
+        "access-control-allow-credentials": "true"
+      },
+      "body_excerpt": "{\"id\":\"/v1/cart/1\"}",
+      "error": null
+    },
+    "origin_sent": "https://apkscope-cors-probe.invalid"
+  },
+  "recommendation": "Allow-list exact trusted origins; never reflect the Origin header, never allow 'null', and only send Access-Control-Allow-Credentials for allow-listed origins.",
+  "check_run_id": 1
+}
 ```
 
 ## Architecture
@@ -162,42 +227,62 @@ Decompiled 508 Java files in 6.29s (jadx 1.5.7) → data/decompiled/1
 flowchart LR
     subgraph Clients
         CLI["apkscope CLI (Typer)"]
-        UI["Dashboard (React + Vite) — feature 6"]
+        UI["Dashboard (React + Vite)"]
     end
     CLI --> P
-    UI -->|REST| API["FastAPI /api"]
+    UI -->|REST /api| API["FastAPI"]
     API --> P["pipeline.py"]
+    API --> CS["checks/service.py"]
     P --> S["storage.py<br/>sha256-named uploads"]
-    P --> M["analysis/manifest.py<br/>androguard"]
-    M --> N["analysis/netsec.py<br/>network security config"]
+    P --> M["analysis/manifest.py + netsec.py<br/>androguard"]
     P --> D["analysis/decompiler.py<br/>jadx CLI"]
-    P -.-> X["extraction/ — feature 2"]
-    X -.-> I["inventory/ — feature 3"]
-    I -.-> C["checks/ — feature 4<br/>(confirmed hosts only)"]
-    C -.-> R["reporting/ — feature 5"]
-    P --> DB[("SQLite<br/>scans")]
+    P --> X["extraction/<br/>API calls + secrets"]
+    X --> I["inventory.py<br/>endpoints + hosts + auth guess"]
+    I --> R["reporting/<br/>findings, JSON, PDF"]
+    CS -->|"confirmed hosts only<br/>GET/HEAD/OPTIONS, budget"| C["checks/<br/>OWASP API Top 10"]
+    C --> R
+    P --> DB[("SQLite<br/>scans, endpoints, hosts,<br/>secrets, findings, runs")]
+    CS --> DB
 ```
 
 ```
-apkscope/
+APKScope/
 ├── apkscope/
 │   ├── analysis/        manifest.py (androguard), netsec.py, decompiler.py (jadx)
+│   ├── extraction/      sources.py, api_calls.py, secrets.py, textutil.py
+│   ├── inventory.py     endpoints, hosts, auth guessing
+│   ├── checks/          http.py (guarded client), rules.py (checks), service.py (runs)
+│   ├── reporting/       findings model, report, pdf.py
 │   ├── api/             FastAPI app and routes
-│   ├── cli.py           apkscope scan | serve | doctor
-│   ├── config.py        APKSCOPE_* settings
-│   ├── db.py, models.py SQLite via SQLAlchemy
+│   ├── cli.py           scan | hosts | confirm | check | report | serve | doctor
+│   ├── db.py, models.py SQLite via SQLAlchemy (with a small forward migration)
 │   ├── pipeline.py      scan orchestration shared by API and CLI
-│   ├── schemas.py       Pydantic models for every result
-│   └── storage.py       upload validation and storage
-├── tests/               pytest (unit tests run without jadx or real APKs)
+│   └── schemas.py       Pydantic models
+├── frontend/            React + Vite + TypeScript dashboard
+├── tests/               pytest, no network needed
 ├── scripts/             install_jadx.sh, fetch_sample_apks.sh
+├── docs/                screenshots
 └── Dockerfile
 ```
 
 ## Tests
 
 ```bash
-pytest                               # unit tests: no jadx or APK needed
-./scripts/fetch_sample_apks.sh       # optional: two small open-source APKs
-pytest                               # now also runs androguard + jadx integration tests
+pytest                                # 125 tests; no jadx, APK or network needed
+./scripts/fetch_sample_apks.sh        # optional: two small open-source APKs
+PATH="$PWD/tools/jadx/bin:$PATH" pytest   # also runs real androguard + jadx tests
+cd frontend && npm run typecheck
 ```
+
+Active checks are tested against an in-process fake API (`httpx.MockTransport`), so the
+suite never sends real traffic. Secret-shaped test values are assembled at runtime so the
+repository contains nothing that secret scanners would flag.
+
+## Limitations
+
+- Extraction is pattern-based on decompiled code, not a full data-flow analysis: URLs built
+  at runtime from remote config, or heavily obfuscated string encryption, will be missed.
+- Hermes bundles are not decompiled; only their string tables are searched.
+- Auth style is a guess from code evidence.
+- Active check results need manual confirmation, especially BOLA and missing auth on
+  endpoints that may be public on purpose.

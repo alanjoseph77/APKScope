@@ -60,3 +60,44 @@ def sample_apk() -> Path:
 def jadx_available():
     if not shutil.which("jadx"):
         pytest.skip("jadx CLI not on PATH")
+
+
+# Secret-shaped test values are assembled at runtime so the repository itself contains
+# nothing that secret scanners (or GitHub push protection) would flag.
+FAKE_SECRETS = {
+    "__AWS_KEY__": "AKIA" + "Q3EGRZ7T4XWJ5NVB",
+    "__STRIPE_KEY__": "sk_" + "live_" + "51HxQ2bLkdfj20dKdlsQ0aZ9x",
+    "__SLACK_HOOK__": "https://hooks.slack" + ".com/services/T0A1B2C3D/B0E1F2G3H/" + "aB3dE5fG7hJ9kL1mN3pQ5rS7",
+    "__GOOGLE_KEY__": "AIza" + "SyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY",
+}
+
+
+@pytest.fixture
+def code_tree(tmp_path):
+    """A fake jadx output dir + APK built from tests/fixtures/code."""
+    src = FIXTURES / "code"
+
+    def render(name: str) -> str:
+        text = (src / name).read_text()
+        for k, v in FAKE_SECRETS.items():
+            text = text.replace(k, v)
+        return text
+
+    out = tmp_path / "jadx"
+    pkg = out / "sources" / "com" / "example" / "app" / "net"
+    pkg.mkdir(parents=True)
+    for name in ("ApiService.java", "NetworkModule.java"):
+        (pkg / name).write_text(render(name))
+    # Library code must be skipped.
+    lib = out / "sources" / "okhttp3"
+    lib.mkdir(parents=True)
+    (lib / "OkHttpClient.java").write_text('class OkHttpClient { String u = "https://square.github.io/okhttp/"; }')
+    values = out / "resources" / "res" / "values"
+    values.mkdir(parents=True)
+    (values / "strings.xml").write_text(render("strings.xml"))
+
+    apk = tmp_path / "app.apk"
+    with zipfile.ZipFile(apk, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00")
+        zf.writestr("assets/index.android.bundle", render("index.android.bundle"))
+    return {"sources": out / "sources", "resources": out / "resources", "apk": apk}

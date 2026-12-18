@@ -1,0 +1,3 @@
+var api=axios.create({baseURL:"https://rn.example-shop.io/api"});function a(t){return fetch("https://rn.example-shop.io/api/v3/profile/"+t,{method:"PUT",headers:{Authorization:"Bearer "+t,"Content-Type":"application/json"}})}
+function b(){return api.get("/v3/feed")}function c(id){return axios.post(`https://rn.example-shop.io/api/v3/items/${id}/like`)}
+var cfg={url:"/v3/search",method:"post"};var slack="__SLACK_HOOK__";

@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+data/
+node_modules/
+frontend/dist/
+tests/fixtures/apks/*.apk
+.coverage

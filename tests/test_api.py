@@ -82,3 +82,52 @@ def test_delete_and_404(client, isolated_settings):
     assert client.get(f"/api/scans/{scan_id}").status_code == 404
     assert client.delete(f"/api/scans/{scan_id}").status_code == 404
     assert not list(isolated_settings.uploads_dir.glob("*.apk"))
+
+
+@pytest.fixture
+def code_client(isolated_settings, monkeypatch, code_tree):
+    """Pipeline run where 'jadx' output is the code fixture tree."""
+    from apkscope.schemas import DecompileResult
+
+    monkeypatch.setattr(
+        "apkscope.pipeline.analyze_apk",
+        lambda _path: analyze_manifest_xml(manifest("<application/>")),
+    )
+    monkeypatch.setattr(
+        "apkscope.pipeline.decompile",
+        lambda apk, out, settings: DecompileResult(
+            ok=True, sources_dir=str(code_tree["sources"]), resources_dir=str(code_tree["resources"]), java_files=2
+        ),
+    )
+    from apkscope.api.app import create_app
+
+    with TestClient(create_app()) as c:
+        yield c
+
+
+def test_inventory_endpoints(code_client, code_tree):
+    r = code_client.post("/api/scans?decompile=true", files={"file": ("a.apk", code_tree["apk"].read_bytes())})
+    scan_id = r.json()["id"]
+    detail = code_client.get(f"/api/scans/{scan_id}").json()
+    assert detail["status"] == "done", detail["error"]
+    assert detail["extraction_stats"]["secrets"] >= 5
+
+    eps = code_client.get(f"/api/scans/{scan_id}/endpoints").json()
+    assert any(e["method"] == "GET" and e["path"] == "/v1/users/{id}" for e in eps)
+    only_post = code_client.get(f"/api/scans/{scan_id}/endpoints?method=post").json()
+    assert only_post and all(e["method"] == "POST" for e in only_post)
+    api_key = code_client.get(f"/api/scans/{scan_id}/endpoints?auth=api_key").json()
+    assert all(e["auth_style"] == "api_key" for e in api_key)
+    assert code_client.get(f"/api/scans/{scan_id}/endpoints?source=volley").json()
+    assert code_client.get(f"/api/scans/{scan_id}/endpoints?q=staging").json()
+    links = code_client.get(f"/api/scans/{scan_id}/endpoints?likely_api=false").json()
+    assert [e["host"] for e in links] == ["help.example-shop.io"]
+
+    hosts = code_client.get(f"/api/scans/{scan_id}/hosts").json()
+    assert hosts[0]["host"] == "api.example-shop.io" and hosts[0]["confirmed"] is False
+    secrets = code_client.get(f"/api/scans/{scan_id}/secrets").json()
+    assert {s["rule"] for s in secrets} >= {"aws_access_key", "stripe_secret"}
+
+    assert code_client.get("/api/scans/999/endpoints").status_code == 404
+    # Delete cascades
+    assert code_client.delete(f"/api/scans/{scan_id}").status_code == 204

@@ -1,4 +1,12 @@
-# APKScope API + CLI. The React dashboard build stage is added with feature 6.
+# --- Stage 1: build the React dashboard ------------------------------------------------
+FROM node:22-slim AS web
+WORKDIR /web
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+# --- Stage 2: API, CLI, jadx -----------------------------------------------------------
 FROM python:3.11-slim
 
 ARG JADX_VERSION=1.5.7
@@ -14,11 +22,13 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY apkscope ./apkscope
 RUN pip install --no-cache-dir .
+COPY --from=web /web/dist /app/frontend/dist
 
 RUN useradd --create-home --uid 1000 apkscope && mkdir -p /data && chown apkscope /data
 USER apkscope
 
 ENV APKSCOPE_DATA_DIR=/data \
+    APKSCOPE_FRONTEND_DIR=/app/frontend/dist \
     PYTHONUNBUFFERED=1
 VOLUME ["/data"]
 EXPOSE 8000

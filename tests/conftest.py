@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import io
+import shutil
+import zipfile
+from pathlib import Path
+
+import pytest
+from lxml import etree
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SAMPLE_APKS = sorted((FIXTURES / "apks").glob("*.apk"))
+
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+
+
+def manifest(body: str, *, package: str = "com.example.app", target: int | None = 34, min_sdk: int = 24) -> etree._Element:
+    """Build a decoded-manifest element like androguard returns."""
+    sdk = f'<uses-sdk android:minSdkVersion="{min_sdk}"' + (
+        f' android:targetSdkVersion="{target}"/>' if target is not None else "/>"
+    )
+    xml = f'<manifest xmlns:android="{ANDROID_NS}" package="{package}" android:versionCode="7" android:versionName="1.2.3">{sdk}{body}</manifest>'
+    return etree.fromstring(xml.encode())
+
+
+def fake_apk_bytes() -> bytes:
+    """A ZIP that passes the upload check. androguard is mocked where this is used."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00")
+        zf.writestr("classes.dex", b"dex\n035\x00")
+        zf.writestr("assets/index.android.bundle", bytes.fromhex("c61fbc03c103191f") + b"\x00" * 64)
+    return buf.getvalue()
+
+
+@pytest.fixture
+def isolated_settings(tmp_path, monkeypatch):
+    """Point APKScope at a temp data dir and a fresh SQLite DB."""
+    from apkscope import config, db
+
+    monkeypatch.setenv("APKSCOPE_DATA_DIR", str(tmp_path / "data"))
+    config.get_settings.cache_clear()
+    db.get_engine.cache_clear()
+    settings = config.get_settings()
+    settings.ensure_dirs()
+    db.init_db()
+    yield settings
+    config.get_settings.cache_clear()
+    db.get_engine.cache_clear()
+
+
+@pytest.fixture
+def sample_apk() -> Path:
+    if not SAMPLE_APKS:
+        pytest.skip("no sample APK in tests/fixtures/apks (run scripts/fetch_sample_apks.sh)")
+    return SAMPLE_APKS[0]
+
+
+@pytest.fixture
+def jadx_available():
+    if not shutil.which("jadx"):
+        pytest.skip("jadx CLI not on PATH")

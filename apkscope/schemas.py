@@ -182,6 +182,95 @@ class DecompileResult(BaseModel):
     log_tail: str | None = None
 
 
+# --- API extraction (feature 2) ------------------------------------------------------
+
+
+class SourceLocation(BaseModel):
+    file: str = Field(description="Path relative to the decompiled output or the APK")
+    line: int
+    snippet: str | None = None
+
+
+class ApiCall(BaseModel):
+    """One HTTP call site found in code: a Retrofit method, an OkHttp request, etc."""
+
+    kind: str = Field(description="retrofit | okhttp | volley | js-fetch | js-axios | url-literal")
+    method: str | None = Field(default=None, description="HTTP method, or None if unknown")
+    target: str = Field(description="Absolute URL or a path relative to a base URL")
+    location: SourceLocation
+    query_params: list[str] = Field(default_factory=list)
+    auth_hints: list[str] = Field(
+        default_factory=list,
+        description="Evidence of auth at the call site, e.g. 'header:Authorization', 'query:api_key'",
+    )
+
+
+class BaseUrl(BaseModel):
+    url: str
+    kind: str = Field(description="retrofit-baseurl | js-baseurl | constant")
+    location: SourceLocation
+
+
+class SecretFinding(BaseModel):
+    rule: str
+    title: str
+    severity: Severity
+    redacted: str = Field(description="The value with its middle masked")
+    fingerprint: str = Field(description="sha256 of the value, to match it across scans")
+    entropy: float
+    location: SourceLocation
+
+
+class ExtractionResult(BaseModel):
+    files_scanned: int = 0
+    base_urls: list[BaseUrl] = Field(default_factory=list)
+    calls: list[ApiCall] = Field(default_factory=list)
+    secrets: list[SecretFinding] = Field(default_factory=list)
+    global_auth_hints: list[str] = Field(
+        default_factory=list,
+        description="Auth added for every request, e.g. by an OkHttp interceptor",
+    )
+
+
+# --- Endpoint inventory (feature 3) ----------------------------------------------------
+
+
+class AuthStyle(str, Enum):
+    bearer = "bearer"
+    api_key = "api_key"
+    basic = "basic"
+    none = "none"
+
+
+class EndpointOut(BaseModel):
+    id: int | None = None
+    scheme: str
+    host: str
+    path: str
+    method: str = Field(description="GET, POST, ... or UNKNOWN for bare URL literals")
+    query_params: list[str] = Field(default_factory=list)
+    auth_style: AuthStyle
+    auth_evidence: str | None = None
+    sources: list[str] = Field(default_factory=list, description="Extractor kinds that found it")
+    likely_api: bool = True
+    base_url_inferred: bool = False
+    occurrences: list[SourceLocation] = Field(default_factory=list)
+
+    @property
+    def url(self) -> str:
+        return f"{self.scheme}://{self.host}{self.path}"
+
+
+class HostOut(BaseModel):
+    id: int | None = None
+    host: str
+    schemes: list[str]
+    endpoint_count: int
+    non_production: bool = Field(description="Looks like dev/staging/test infrastructure")
+    confirmed: bool = False
+    confirmed_at: datetime | None = None
+
+
 # --- Scan ----------------------------------------------------------------------------
 
 
@@ -189,6 +278,7 @@ class ScanStatus(str, Enum):
     queued = "queued"
     analyzing = "analyzing"
     decompiling = "decompiling"
+    extracting = "extracting"
     done = "done"
     failed = "failed"
 
@@ -208,6 +298,7 @@ class ScanSummary(BaseModel):
 class ScanDetail(ScanSummary):
     manifest: ManifestReport | None = None
     decompile: DecompileResult | None = None
+    extraction_stats: dict | None = None
 
 
 DomainConfig.model_rebuild()

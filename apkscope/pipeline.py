@@ -19,7 +19,8 @@ from apkscope.config import Settings, get_settings
 from apkscope.db import session_scope
 from apkscope.extraction import extract
 from apkscope.inventory import build_inventory
-from apkscope.models import Endpoint, Host, Scan, Secret, utcnow
+from apkscope.models import Endpoint, Finding, Host, Scan, Secret, utcnow
+from apkscope.reporting import Report, build_report, static_findings
 from apkscope.schemas import DecompileResult, ScanDetail, ScanStatus
 from apkscope.storage import safe_filename, store_apk
 
@@ -121,6 +122,18 @@ def run_extraction(
                      non_production=h.non_production, confirmed=was_confirmed, confirmed_at=when)
             )
         scan.secrets.extend(Secret.from_schema(scan_id, sec) for sec in ex.secrets)
+        s.flush()
+
+        # Static findings are rebuilt on every run; active findings are kept.
+        for f in list(scan.findings):
+            if f.source == "static":
+                scan.findings.remove(f)
+        s.flush()
+        manifest = scan.detail().manifest
+        scan.findings.extend(
+            Finding.from_schema(scan_id, f)
+            for f in static_findings(manifest, ex.secrets, endpoints, [h.to_schema() for h in scan.hosts])
+        )
         scan.extraction_stats = {
             "files_scanned": ex.files_scanned,
             "calls": len(ex.calls),
@@ -167,4 +180,19 @@ def get_inventory(scan_id: int, *, engine: Engine | None = None):
             [e.to_schema() for e in scan.endpoints],
             [h.to_schema() for h in scan.hosts],
             [x.to_schema() for x in scan.secrets],
+        )
+
+
+def get_report(scan_id: int, *, engine: Engine | None = None) -> Report:
+    with session_scope(engine) as s:
+        scan = s.get(Scan, scan_id)
+        if scan is None:
+            raise LookupError(f"scan {scan_id} not found")
+        return build_report(
+            scan.detail(),
+            hosts=[h.to_schema() for h in scan.hosts],
+            endpoints=[e.to_schema() for e in scan.endpoints],
+            secrets=[x.to_schema() for x in scan.secrets],
+            findings=[f.to_schema() for f in scan.findings],
+            check_runs=[r.to_schema() for r in sorted(scan.check_runs, key=lambda r: r.id)],
         )

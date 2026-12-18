@@ -177,6 +177,95 @@ def scan(
 
 
 @app.command()
+def hosts(scan_id: int = typer.Argument(..., help="Scan id from `apkscope scan`")) -> None:
+    """List the hosts found in a scan and whether they are confirmed for active checks."""
+    from apkscope.db import init_db
+    from apkscope.pipeline import get_inventory
+
+    init_db()
+    try:
+        _eps, host_list, _secrets = get_inventory(scan_id)
+    except LookupError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    t = Table(title=f"Hosts in scan #{scan_id}")
+    for col in ("Host", "Endpoints", "Schemes", "Non-prod", "Confirmed"):
+        t.add_column(col)
+    for h in host_list:
+        t.add_row(h.host, str(h.endpoint_count), ",".join(h.schemes), "yes" if h.non_production else "",
+                  "[green]yes[/green]" if h.confirmed else "no")
+    console.print(t)
+
+
+@app.command()
+def confirm(
+    scan_id: int = typer.Argument(...),
+    host: str = typer.Argument(..., help="Host name as listed by `apkscope hosts`"),
+    authorised: bool = typer.Option(False, "--i-am-authorised", help="State that you own or may test this host"),
+    revoke: bool = typer.Option(False, "--revoke", help="Remove the confirmation"),
+) -> None:
+    """Confirm a host for active checks (or revoke it)."""
+    from apkscope.checks.service import find_host, set_host_confirmation
+    from apkscope.db import init_db
+
+    init_db()
+    if not revoke and not authorised:
+        console.print("[red]Pass --i-am-authorised to confirm you own this host or are authorised to test it.[/red]")
+        raise typer.Exit(2)
+    try:
+        h = find_host(scan_id, host)
+        h = set_host_confirmation(scan_id, h.id, not revoke)
+    except LookupError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    console.print(f"{h.host}: {'confirmed' if h.confirmed else 'not confirmed'}")
+
+
+@app.command()
+def check(
+    scan_id: int = typer.Argument(...),
+    host: list[str] = typer.Option(..., "--host", "-H", help="Confirmed host to test (repeatable)"),
+    auth_header: str | None = typer.Option(None, "--auth-header", help="'Name: value' for a test account; never stored"),
+    only: list[str] = typer.Option([], "--check", help="Run only these checks (repeatable)"),
+    max_requests: int = typer.Option(300, help="Hard cap on requests for the run"),
+    delay_ms: int = typer.Option(100, help="Pause between requests"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation"),
+) -> None:
+    """Run active checks (GET/HEAD/OPTIONS only) against confirmed hosts."""
+    from apkscope.checks import NotConfirmedError
+    from apkscope.checks.service import execute_run, find_host, start_run
+    from apkscope.db import init_db
+    from apkscope.schemas import CHECK_IDS, CheckRunRequest
+
+    init_db()
+    try:
+        ids = [find_host(scan_id, h).id for h in host]
+        req = CheckRunRequest(host_ids=ids, checks=list(only) or list(CHECK_IDS), auth_header=auth_header,
+                              max_requests=max_requests, delay_ms=delay_ms)
+        if not yes:
+            typer.confirm(
+                f"Send up to {max_requests} live requests to {', '.join(host)}? Only continue if you are authorised",
+                abort=True,
+            )
+        run = start_run(scan_id, req)
+    except NotConfirmedError as exc:
+        console.print(f"[red]{exc}[/red]\nUse: apkscope confirm {scan_id} HOST --i-am-authorised")
+        raise typer.Exit(3) from exc
+    except (LookupError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    with console.status("Running active checks…"):
+        result = execute_run(run.id, req)
+    for line in result.log:
+        console.print(f"[dim]{line}[/dim]")
+    if result.error:
+        console.print(f"[red]{result.error}[/red]")
+        raise typer.Exit(1)
+    console.print(f"Run #{result.id}: {result.requests_sent} requests, {result.findings} finding(s). "
+                  f"See `apkscope report {scan_id}`.")
+
+
+@app.command()
 def serve(
     host: str = typer.Option("127.0.0.1", help="Bind address"),
     port: int = typer.Option(8000, help="Port"),

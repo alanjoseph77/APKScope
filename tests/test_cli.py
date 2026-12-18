@@ -42,3 +42,26 @@ def test_scan_rejects_non_apk(tmp_path, isolated_settings):
     bad.write_text("nope")
     r = runner.invoke(app, ["scan", str(bad)])
     assert r.exit_code == 2
+
+
+def test_check_requires_confirmed_host(tmp_path, isolated_settings, monkeypatch, code_tree):
+    from apkscope.schemas import DecompileResult
+
+    monkeypatch.setattr("apkscope.pipeline.analyze_apk", lambda _p: analyze_manifest_xml(manifest("<application/>")))
+    monkeypatch.setattr(
+        "apkscope.pipeline.decompile",
+        lambda apk, out, s: DecompileResult(ok=True, sources_dir=str(code_tree["sources"]), resources_dir=str(code_tree["resources"])),
+    )
+    r = runner.invoke(app, ["scan", str(code_tree["apk"]), "--json"])
+    scan_id = json.loads(r.stdout)["id"]
+
+    r = runner.invoke(app, ["hosts", str(scan_id)])
+    assert "api.example-shop.io" in r.output
+
+    r = runner.invoke(app, ["check", str(scan_id), "-H", "api.example-shop.io", "--yes"])
+    assert r.exit_code == 3 and "confirm" in r.output
+
+    r = runner.invoke(app, ["confirm", str(scan_id), "api.example-shop.io"])
+    assert r.exit_code == 2
+    r = runner.invoke(app, ["confirm", str(scan_id), "api.example-shop.io", "--i-am-authorised"])
+    assert r.exit_code == 0 and "confirmed" in r.output

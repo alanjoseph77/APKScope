@@ -27,6 +27,9 @@ class Settings(BaseSettings):
 
     max_upload_mb: int = 300
 
+    frontend_dir: Path = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+    """Built dashboard (npm run build). Served at / when it exists."""
+
     @property
     def uploads_dir(self) -> Path:
         return self.data_dir / "uploads"

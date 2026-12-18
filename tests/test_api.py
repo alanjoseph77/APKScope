@@ -210,3 +210,20 @@ def test_findings_and_reports(code_client, code_tree):
     assert r.status_code == 200 and r.content.startswith(b"%PDF")
     assert r.headers["content-type"] == "application/pdf"
     assert code_client.get("/api/scans/999/report.pdf").status_code == 404
+
+
+def test_dashboard_is_served_when_built(isolated_settings, monkeypatch, tmp_path):
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<div id=root></div>")
+    (dist / "assets" / "app.js").write_text("console.log(1)")
+    monkeypatch.setattr(isolated_settings, "frontend_dir", dist)
+    from apkscope.api.app import create_app
+
+    with TestClient(create_app()) as c:
+        assert c.get("/").text == "<div id=root></div>"
+        assert c.get("/scans/3/findings").text == "<div id=root></div>"  # client-side route
+        assert c.get("/assets/app.js").text == "console.log(1)"
+        assert c.get("/api/nope").status_code == 404
+        assert c.get("/../pyproject.toml").text == "<div id=root></div>"
+        assert c.get("/api/health").json()["status"] == "ok"

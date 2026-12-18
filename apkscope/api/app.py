@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from apkscope import __version__
 from apkscope.analysis.decompiler import jadx_version
-from apkscope.api.routes import checks, inventory, scans
+from apkscope.api.routes import checks, inventory, reports, scans
 from apkscope.config import get_settings
 from apkscope.db import init_db
 
@@ -33,6 +33,7 @@ def create_app() -> FastAPI:
     app.include_router(scans.router)
     app.include_router(inventory.router)
     app.include_router(checks.router)
+    app.include_router(reports.router)
 
     @app.get("/api/health", tags=["meta"])
     def health() -> dict:

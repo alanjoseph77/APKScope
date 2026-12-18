@@ -185,3 +185,28 @@ def test_active_checks_flow(code_client, code_tree, monkeypatch):
     code_client.post(f"/api/scans/{scan_id}/rerun")
     again = next(h for h in code_client.get(f"/api/scans/{scan_id}/hosts").json() if h["host"] == "api.example-shop.io")
     assert again["confirmed"] is True
+
+
+def test_findings_and_reports(code_client, code_tree):
+    scan_id = code_client.post("/api/scans", files={"file": ("a.apk", code_tree["apk"].read_bytes())}).json()["id"]
+    findings = code_client.get(f"/api/scans/{scan_id}/findings").json()
+    assert findings and findings[0]["severity"] == "critical"
+    assert all(f["source"] == "static" for f in findings)
+    api8 = code_client.get(f"/api/scans/{scan_id}/findings?owasp=API8:2023").json()
+    assert api8 and all(f["owasp"] == "API8:2023" for f in api8)
+    assert code_client.get(f"/api/scans/{scan_id}/findings?severity=critical").json()
+
+    # Rerunning does not duplicate static findings.
+    code_client.post(f"/api/scans/{scan_id}/rerun")
+    assert len(code_client.get(f"/api/scans/{scan_id}/findings").json()) == len(findings)
+
+    r = code_client.get(f"/api/scans/{scan_id}/report.json")
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    body = r.json()
+    assert body["tool"] == "APKScope" and len(body["findings"]) == len(findings)
+    assert body["endpoints"] and body["hosts"]
+
+    r = code_client.get(f"/api/scans/{scan_id}/report.pdf")
+    assert r.status_code == 200 and r.content.startswith(b"%PDF")
+    assert r.headers["content-type"] == "application/pdf"
+    assert code_client.get("/api/scans/999/report.pdf").status_code == 404

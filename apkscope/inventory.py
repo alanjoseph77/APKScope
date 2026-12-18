@@ -176,8 +176,17 @@ def build_inventory(ex: ExtractionResult) -> tuple[list[EndpointOut], list[HostO
             ep.occurrences.append(call.location)
 
     # A bare URL literal adds nothing when the same URL is already known with a method.
+    # Nor does a literal that is only the leading fragment of a concatenated URL
+    # ("https://h/api/items/" + id + "/like").
     known = {(s, h, p) for (s, h, p, m) in merged if m != "UNKNOWN"}
-    endpoints = [ep for (s, h, p, m), ep in merged.items() if m != "UNKNOWN" or (s, h, p) not in known]
+    known_paths: dict[str, list[str]] = defaultdict(list)
+    for s, h, p in known:
+        known_paths[h].append(p)
+
+    def redundant(s: str, h: str, p: str) -> bool:
+        return (s, h, p) in known or any(k.startswith(p.rstrip("/") + "/") for k in known_paths[h])
+
+    endpoints = [ep for (s, h, p, m), ep in merged.items() if m != "UNKNOWN" or not redundant(s, h, p)]
 
     for ep in endpoints:
         ep.likely_api = (

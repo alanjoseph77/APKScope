@@ -43,6 +43,8 @@ def test_dedup_and_literals(inventory):
     faq = eps[("UNKNOWN", "https://help.example-shop.io/faq")]
     assert faq.likely_api is False
     assert eps[("GET", "http://legacy.example-shop.io/status")].scheme == "http"
+    # "https://rn.../api/v3/items/" is just the start of `.../items/${id}/like`
+    assert ("UNKNOWN", "https://rn.example-shop.io/api/v3/items") not in eps
 
 
 def test_hosts(inventory):

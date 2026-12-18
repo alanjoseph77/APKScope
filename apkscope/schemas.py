@@ -271,6 +271,70 @@ class HostOut(BaseModel):
     confirmed_at: datetime | None = None
 
 
+# --- Findings and active checks (features 4 and 5) -------------------------------------
+
+
+class FindingSource(str, Enum):
+    static = "static"
+    active = "active"
+
+
+class FindingOut(BaseModel):
+    id: int | None = None
+    source: FindingSource
+    rule_id: str
+    severity: Severity
+    title: str
+    description: str
+    owasp: str | None = Field(default=None, description="OWASP API Top 10 (2023) code, e.g. API8:2023")
+    owasp_name: str | None = None
+    location: str | None = Field(default=None, description="file:line, component, or URL")
+    endpoint: str | None = None
+    evidence: dict = Field(default_factory=dict)
+    recommendation: str | None = None
+    check_run_id: int | None = None
+
+
+CHECK_IDS = ("missing_auth", "bola", "rate_limit", "verbose_errors", "cors", "transport")
+
+
+class CheckRunRequest(BaseModel):
+    host_ids: list[int] = Field(min_length=1, description="Hosts to test; each must be confirmed first")
+    checks: list[str] = Field(default_factory=lambda: list(CHECK_IDS))
+    auth_header: str | None = Field(
+        default=None,
+        description="Optional 'Name: value' sent with authenticated requests (e.g. "
+        "'Authorization: Bearer <token>' for a test account). Never stored.",
+    )
+    max_requests: int = Field(default=300, ge=1, le=5000, description="Hard cap for the whole run")
+    burst_size: int = Field(default=30, ge=5, le=500, description="Requests sent for the rate-limit check")
+    delay_ms: int = Field(default=100, ge=0, le=10000, description="Pause between requests (except the burst)")
+    timeout_seconds: float = Field(default=10, gt=0, le=120)
+    max_endpoints_per_host: int = Field(default=25, ge=1, le=500)
+    verify_tls: bool = True
+
+
+class CheckRunStatus(str, Enum):
+    queued = "queued"
+    running = "running"
+    done = "done"
+    failed = "failed"
+
+
+class CheckRunOut(BaseModel):
+    id: int
+    scan_id: int
+    status: CheckRunStatus
+    hosts: list[str]
+    checks: list[str]
+    requests_sent: int = 0
+    findings: int = 0
+    log: list[str] = Field(default_factory=list)
+    error: str | None = None
+    created_at: datetime
+    finished_at: datetime | None = None
+
+
 # --- Scan ----------------------------------------------------------------------------
 
 

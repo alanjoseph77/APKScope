@@ -1,15 +1,21 @@
-"""ORM tables. Feature 1 needs only Scan; endpoints and findings come later."""
+"""ORM tables."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Integer, String, Text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from apkscope.db import Base
 from apkscope.schemas import (
+    AuthStyle,
     DecompileResult,
+    EndpointOut,
+    HostOut,
+    SecretFinding,
+    Severity,
+    SourceLocation,
     ManifestReport,
     ScanDetail,
     ScanStatus,
@@ -34,8 +40,13 @@ class Scan(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     manifest_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     decompile_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    extraction_stats: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    endpoints: Mapped[list[Endpoint]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
+    hosts: Mapped[list[Host]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
+    secrets: Mapped[list[Secret]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
 
     def summary(self) -> ScanSummary:
         return ScanSummary(
@@ -55,4 +66,101 @@ class Scan(Base):
             **self.summary().model_dump(),
             manifest=ManifestReport.model_validate(self.manifest_json) if self.manifest_json else None,
             decompile=DecompileResult.model_validate(self.decompile_json) if self.decompile_json else None,
+            extraction_stats=self.extraction_stats,
+        )
+
+
+def _scan_fk() -> Mapped[int]:
+    return mapped_column(ForeignKey("scans.id", ondelete="CASCADE"), index=True)
+
+
+class Endpoint(Base):
+    __tablename__ = "endpoints"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scan_id: Mapped[int] = _scan_fk()
+    scheme: Mapped[str] = mapped_column(String(10))
+    host: Mapped[str] = mapped_column(String(255), index=True)
+    path: Mapped[str] = mapped_column(Text)
+    method: Mapped[str] = mapped_column(String(10))
+    query_params: Mapped[list] = mapped_column(JSON, default=list)
+    auth_style: Mapped[str] = mapped_column(String(20))
+    auth_evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sources: Mapped[list] = mapped_column(JSON, default=list)
+    likely_api: Mapped[bool] = mapped_column(Boolean, default=True)
+    base_url_inferred: Mapped[bool] = mapped_column(Boolean, default=False)
+    occurrences: Mapped[list] = mapped_column(JSON, default=list)
+
+    @classmethod
+    def from_schema(cls, scan_id: int, ep: EndpointOut) -> Endpoint:
+        return cls(scan_id=scan_id, **ep.model_dump(mode="json", exclude={"id"}))
+
+    def to_schema(self) -> EndpointOut:
+        return EndpointOut(
+            id=self.id,
+            scheme=self.scheme,
+            host=self.host,
+            path=self.path,
+            method=self.method,
+            query_params=self.query_params or [],
+            auth_style=AuthStyle(self.auth_style),
+            auth_evidence=self.auth_evidence,
+            sources=self.sources or [],
+            likely_api=self.likely_api,
+            base_url_inferred=self.base_url_inferred,
+            occurrences=[SourceLocation.model_validate(o) for o in self.occurrences or []],
+        )
+
+
+class Host(Base):
+    __tablename__ = "hosts"
+    __table_args__ = (UniqueConstraint("scan_id", "host"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scan_id: Mapped[int] = _scan_fk()
+    host: Mapped[str] = mapped_column(String(255))
+    schemes: Mapped[list] = mapped_column(JSON, default=list)
+    endpoint_count: Mapped[int] = mapped_column(Integer, default=0)
+    non_production: Mapped[bool] = mapped_column(Boolean, default=False)
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    def to_schema(self) -> HostOut:
+        return HostOut(
+            id=self.id,
+            host=self.host,
+            schemes=self.schemes or [],
+            endpoint_count=self.endpoint_count,
+            non_production=self.non_production,
+            confirmed=self.confirmed,
+            confirmed_at=self.confirmed_at,
+        )
+
+
+class Secret(Base):
+    __tablename__ = "secrets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scan_id: Mapped[int] = _scan_fk()
+    rule: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(255))
+    severity: Mapped[str] = mapped_column(String(10))
+    redacted: Mapped[str] = mapped_column(Text)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    entropy: Mapped[float] = mapped_column(Float)
+    location: Mapped[dict] = mapped_column(JSON)
+
+    @classmethod
+    def from_schema(cls, scan_id: int, s: SecretFinding) -> Secret:
+        return cls(scan_id=scan_id, **s.model_dump(mode="json"))
+
+    def to_schema(self) -> SecretFinding:
+        return SecretFinding(
+            rule=self.rule,
+            title=self.title,
+            severity=Severity(self.severity),
+            redacted=self.redacted,
+            fingerprint=self.fingerprint,
+            entropy=self.entropy,
+            location=SourceLocation.model_validate(self.location),
         )

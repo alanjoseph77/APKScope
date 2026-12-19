@@ -53,7 +53,12 @@ export default function EndpointsTab({ scanId, ready }: { scanId: number; ready:
                     <td className="mono small">
                       <span className={r.scheme === "http" ? "bad" : ""}>{r.scheme}://</span>{r.host}{r.path}
                       {r.query_params.length > 0 && <span className="muted">?{r.query_params.join("&")}</span>}
-                      {r.base_url_inferred && <span className="tag" title="Base URL guessed">base?</span>}
+                      {r.base_url_inferred && (
+                        <span className="tag" title={r.base_url_candidates.length > 1 ? `Base URL guessed. Could also be: ${r.base_url_candidates.slice(1).join(", ")}` : "Base URL guessed"}>
+                          base?
+                        </span>
+                      )}
+                      {r.app_route && <span className="tag" title="Matches an app screen or deep-link path, not an API call">app route</span>}
                     </td>
                     <td><span className={`auth a-${r.auth_style}`} title={r.auth_evidence ?? ""}>{r.auth_style}</span></td>
                     <td className="small">{r.sources.join(", ")}</td>
@@ -63,6 +68,9 @@ export default function EndpointsTab({ scanId, ready }: { scanId: number; ready:
                     <tr className="detail">
                       <td colSpan={5}>
                         {r.auth_evidence && <div className="small">Auth evidence: <span className="mono">{r.auth_evidence}</span></div>}
+                        {r.base_url_candidates.length > 1 && (
+                          <div className="small">Base URL was a guess between: <span className="mono">{r.base_url_candidates.join("  ")}</span></div>
+                        )}
                         {r.occurrences.map((oc, i) => (
                           <div key={i} className="occurrence"><span className="mono small">{oc.file}:{oc.line}</span>{oc.snippet && <pre>{oc.snippet}</pre>}</div>
                         ))}

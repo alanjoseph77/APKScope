@@ -18,7 +18,7 @@ import re
 
 from apkscope.extraction.sources import SourceText
 from apkscope.extraction.textutil import LineIndex, call_args, matching_paren, resolve_concat
-from apkscope.schemas import ApiCall, BaseUrl
+from apkscope.schemas import ApiCall, BaseUrl, SourceLocation
 
 HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
 VOLLEY_METHODS = {0: "GET", 1: "POST", 2: "PUT", 3: "DELETE", 4: "HEAD", 5: "OPTIONS", 6: "TRACE", 7: "PATCH"}
@@ -67,7 +67,9 @@ _JS_URL_METHOD = re.compile(
 )
 _JS_METHOD_OPT = re.compile(r"\bmethod\s*:\s*[\"'`](\w+)[\"'`]", re.IGNORECASE)
 # `const API_BASE = "https://..."`, `API_URL: "https://..."`, minified `t="https://..."`.
-_JS_URL_CONST = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$.-]{0,60})[\"']?\s*[:=]\s*([\"'`])((?:https?|wss?)://[^\"'`\s$]{1,300})\2")
+# Also `window.__API_URL = window.__API_URL || "https://..."` (a default that the host page
+# can override).
+_JS_URL_CONST = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$.-]{0,60})[\"']?\s*[:=]\s*(?:[\w$.]{1,80}\s*\|\|\s*)?([\"'`])((?:https?|wss?)://[^\"'`\s$]{1,300})\2")
 _JS_BASE_NAME = re.compile(r"URL|HOST|BASE|API|ENDPOINT|SERVER|DOMAIN|ORIGIN", re.IGNORECASE)
 # Config keys that name a backend ("apiUrl", "BACKEND_HOST"), not any link ("support_url").
 _CONFIG_BASE_NAME = re.compile(r"API|BASE|HOST|SERVER|ENDPOINT|BACKEND|DOMAIN|ORIGIN", re.IGNORECASE)
@@ -238,17 +240,37 @@ def _js_options(text: str, args: list[str]) -> tuple[str | None, list[str]]:
     return (mm.group(1).upper() if mm else None), hints
 
 
+_JS_ALIAS = re.compile(r"(?<![\w$.])(?:var|let|const)\s+([A-Za-z_$][\w$]{0,60})\s*=\s*([A-Za-z_$][\w$.]{0,80})\s*[;,\n]")
+_WS_REPLACE = re.compile(r"\.replace\(\s*/\^?https?\??(?:\\:)?/[a-z]*\s*,\s*[\"'`](wss?)[:]?[\"'`]\s*\)")
+
+
 def js_url_constants(text: str) -> dict[str, str]:
     """Names assigned exactly one URL in this bundle. Minified names ("t") are reused by
-    many modules, so a name bound to two different URLs is left unresolved."""
+    many modules, so a name bound to two different URLs is left unresolved. Dotted names
+    (`window.__API_URL`) are also known by their last part, and one level of aliasing
+    (`var MP = window.__API_URL`) is followed."""
     seen: dict[str, set[str]] = {}
     for m in _JS_URL_CONST.finditer(text):
-        seen.setdefault(m.group(1), set()).add(m.group(3))
-    return {name: next(iter(urls)) for name, urls in seen.items() if len(urls) == 1}
+        name = m.group(1)
+        seen.setdefault(name, set()).add(m.group(3))
+        if "." in name:
+            seen.setdefault(name.rsplit(".", 1)[-1], set()).add(m.group(3))
+    consts = {name: next(iter(urls)) for name, urls in seen.items() if len(urls) == 1}
+    for m in _JS_ALIAS.finditer(text):
+        target = consts.get(m.group(2)) or consts.get(m.group(2).rsplit(".", 1)[-1])
+        if target and m.group(1) not in consts:
+            consts[m.group(1)] = target
+    return consts
 
 
 def _resolve_js(expr: str, constants: dict[str, str]) -> tuple[str | None, bool]:
-    """resolve_concat plus `${API_BASE}/x` template parts that name a URL constant."""
+    """resolve_concat plus `${API_BASE}/x` template parts that name a URL constant, and
+    `BASE.replace(/^http/, "ws")` for WebSocket URLs derived from an HTTP base."""
+    ws = None
+    m = _WS_REPLACE.search(expr)
+    if m:
+        ws = m.group(1)
+        expr = expr[: m.start()] + expr[m.end() :]
     target, ok = resolve_concat(expr, constants)
     if target and constants:
         def fill(m: re.Match) -> str:
@@ -256,6 +278,8 @@ def _resolve_js(expr: str, constants: dict[str, str]) -> tuple[str | None, bool]
             return value.rstrip("/") if value is not None and m.start() == 0 else m.group()
 
         target = _PLACEHOLDER_NAME.sub(fill, target, count=1)
+    if target and ws and target.startswith("http"):
+        target = ws + target[4:]  # what String.replace("http", "ws") does: https -> wss
     return target, ok
 
 
@@ -390,6 +414,7 @@ def _hermes_pairing(src: SourceText, calls: list[ApiCall], bases: list[BaseUrl])
     method_ids = {i: s for i, s in enumerate(lines) if s in HTTP_METHODS}
     fetch_ids = {i for i, s in enumerate(lines) if s in ("fetch", "axios", "XMLHttpRequest")}
     option_ids = {i for i, s in enumerate(lines) if s == "method"}
+    body_ids = {i for i, s in enumerate(lines) if s == "body"}
     api_path_ids = {i for i, s in enumerate(lines) if _API_PREFIX.match(s)}
     verb_ids = {i: s.upper() for i, s in enumerate(lines) if s in ("get", "post", "put", "patch", "delete")}
     base_ids = {b.location.line - 1: b.url for b in bases if b.location.line >= 1}
@@ -407,6 +432,8 @@ def _hermes_pairing(src: SourceText, calls: list[ApiCall], bases: list[BaseUrl])
             verbs = {verb_ids[i] for i in used if i in verb_ids}
             if len(methods) == 1:
                 call.method = methods.pop()
+            elif not methods and used & fetch_ids and used & body_ids:
+                call.method = "POST"  # fetch() with a body cannot be GET; POST is the usual one
             elif not methods and used & fetch_ids and not used & option_ids:
                 call.method = "GET"  # fetch() without options
             elif not methods and len(verbs) == 1 and not used & fetch_ids:
@@ -423,6 +450,58 @@ def _hermes_pairing(src: SourceText, calls: list[ApiCall], bases: list[BaseUrl])
                     break
             if found and len(found) == 1:
                 call.target = found[0].rstrip("/") + call.target
+
+
+# A string-table entry that is itself a web page or script (a WebView's HTML, an injected
+# script): `<script>window.__API_URL="https://..."</script>`, `new WebSocket(...)`.
+_EMBEDDED_CODE = re.compile(r"<script|\bfetch\s*\(|new\s+WebSocket\s*\(|XMLHttpRequest|_URL\s*=", re.IGNORECASE)
+_JS_PATH_LITERAL = re.compile(r"[\"'`](/[A-Za-z0-9_][\w\-.~%{}:@]{0,60}(?:/[\w\-.~%{}:@]{0,60}){0,8})[\"'`?]")
+
+
+def _embedded_sources(src: SourceText) -> list[tuple[int, SourceText]]:
+    """(line, code) for Hermes strings that hold HTML or JavaScript."""
+    out = []
+    for i, line in enumerate(src.text.split("\n")):
+        if len(line) >= 60 and _EMBEDDED_CODE.search(line):
+            code = line.replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
+            out.append((i + 1, SourceText("js", src.path, code)))
+    return out
+
+
+def _embedded_bases(src: SourceText) -> list[BaseUrl]:
+    out = []
+    for line, code in _embedded_sources(src):
+        for b in find_base_urls(code):
+            b.location = SourceLocation(file=src.path, line=line, snippet=b.location.snippet)
+            out.append(b)
+    return out
+
+
+def _embedded_calls(src: SourceText) -> list[ApiCall]:
+    """fetch / WebSocket / path literals inside embedded HTML or JS. Paths are kept only
+    when the same code names a backend URL."""
+    out: list[ApiCall] = []
+    for line, code in _embedded_sources(src):
+        ctx = _Ctx(code)
+        calls = _js(ctx)
+        if _has_app_backend(find_base_urls(code)):
+            known = {c.target for c in calls}
+            resolved = [c.target for c in calls]
+            for m in _JS_PATH_LITERAL.finditer(code.text):
+                path = m.group(1)
+                if (_STATIC_FILE.search(path) or _RUNTIME_PATHS.match(path) or _sample_path(path)
+                        or path in known or path.count("{") != path.count("}")):
+                    continue
+                if any(path in t for t in resolved):
+                    continue  # a piece of a call already resolved above ("/room/" in .../room/{id}/ws)
+                if path.endswith("/") and len(path) > 1:
+                    path += "{param}"
+                known.add(path)
+                calls.append(ApiCall(kind="js-embedded-path", method=None, target=path, location=ctx.loc(m.start())))
+        for c in calls:
+            c.location = SourceLocation(file=src.path, line=line, snippet=c.location.snippet)
+        out += calls
+    return out
 
 
 def _has_app_backend(bases: list[BaseUrl]) -> bool:
@@ -461,6 +540,7 @@ def find_base_urls(src: SourceText) -> list[BaseUrl]:
             if _CONFIG_BASE_NAME.search(m.group(1)):
                 out.append(BaseUrl(url=m.group(2), kind="config", location=ctx.loc(m.start())))
     if src.kind == "hermes":
+        out += _embedded_bases(src)
         # The string table has no syntax; treat obvious API roots as base URLs.
         for m in re.finditer(r"^(https?://[^\s/]+(?:/api(?:/v\d+)?|/v\d+)?/?)$", src.text, re.MULTILINE):
             out.append(BaseUrl(url=m.group(1), kind="js-baseurl", location=ctx.loc(m.start())))
@@ -483,6 +563,7 @@ def find_calls(src: SourceText, global_constants: dict[str, str] | None = None) 
         bases = find_base_urls(src)
         calls += _hermes_paths(ctx, broad=_has_app_backend(bases))
         _hermes_pairing(src, calls, bases)
+        calls += _embedded_calls(src)
         literal_re = _URL_LITERAL_ANY
     else:
         literal_re = _URL_LITERAL_ANY

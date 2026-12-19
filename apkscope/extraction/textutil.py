@@ -145,6 +145,10 @@ def resolve_concat(expr: str, constants: dict[str, str] | None = None) -> tuple[
             continue
         # String.valueOf(x), x.toString(), (String) x  → x
         inner = re.sub(r"^\(\s*[\w.]+\s*\)\s*", "", part)
+        # encodeURIComponent(id), String(id), encodeURI(x) -> the argument
+        wrapped = re.fullmatch(r"\s*(?:encodeURIComponent|encodeURI|String|Number|escape)\s*\((.+)\)\s*", inner)
+        if wrapped:
+            inner = wrapped.group(1).strip()
         inner = re.sub(r"^(?:java\.lang\.)?String\.valueOf\((.*)\)$", r"\1", inner)
         name_match = _IDENT.match(inner)
         raw_name = name_match.group().rsplit(".", 1)[-1] if name_match else ""

@@ -223,6 +223,8 @@ class SecretFinding(BaseModel):
 
 class ExtractionResult(BaseModel):
     files_scanned: int = 0
+    skipped_large: list[str] = Field(default_factory=list, description="Files over the size limit, not scanned")
+    truncated: bool = Field(False, description="The time limit ran out; results are partial")
     base_urls: list[BaseUrl] = Field(default_factory=list)
     calls: list[ApiCall] = Field(default_factory=list)
     secrets: list[SecretFinding] = Field(default_factory=list)
@@ -360,7 +362,18 @@ class ScanSummary(BaseModel):
     error: str | None = None
 
 
+class ScanProgress(BaseModel):
+    """Where a running scan is. Written at most about once a second."""
+
+    stage: str
+    done: int = 0
+    total: int = 0
+    current: str | None = None
+    updated_at: datetime | None = None
+
+
 class ScanDetail(ScanSummary):
+    progress: ScanProgress | None = None
     manifest: ManifestReport | None = None
     decompile: DecompileResult | None = None
     extraction_stats: dict | None = None

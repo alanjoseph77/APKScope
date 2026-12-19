@@ -13,15 +13,17 @@ from __future__ import annotations
 import re
 import zipfile
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from apkscope.analysis.aab import is_asset_path
 from apkscope.extraction.hermes import hermes_strings as _hermes_strings
 from apkscope.extraction.hermes import is_hermes
 
-MAX_FILE_BYTES = 4 * 1024 * 1024
+MAX_FILE_BYTES = 2 * 1024 * 1024
+"""jadx Java files and resources above this are skipped (generated tables, not API code)."""
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
+"""JS/Hermes bundles are scanned up to this size; they are minified but hold the API calls."""
 
 # Third-party code that is full of URLs which are not the app's backend.
 DEFAULT_SKIP_PACKAGES = (
@@ -48,39 +50,78 @@ class SourceText:
     text: str
 
 
-def _read(path: Path) -> str | None:
+@dataclass(frozen=True)
+class SourceRef:
+    """A file to scan, listed up front so progress can show done / total."""
+
+    kind: str  # java | resource | bundle
+    path: str  # relative path shown to the user
+    size: int
+    file: Path | None = None  # on disk (jadx output)
+    zip_name: str | None = None  # inside the APK/AAB (JS and Hermes bundles)
+
+
+@dataclass
+class SourceListing:
+    refs: list[SourceRef] = field(default_factory=list)
+    skipped_large: list[str] = field(default_factory=list)
+
+
+def _size(path: Path) -> int:
     try:
-        if path.stat().st_size > MAX_FILE_BYTES:
-            return None
-        return path.read_text(encoding="utf-8", errors="replace")
+        return path.stat().st_size
     except OSError:
-        return None
+        return -1
 
 
-def iter_java(sources_dir: Path, skip_packages: tuple[str, ...] = DEFAULT_SKIP_PACKAGES) -> Iterator[SourceText]:
-    for path in sorted(sources_dir.rglob("*.java")):
-        rel = path.relative_to(sources_dir).as_posix()
-        if rel.startswith(skip_packages):
-            continue
-        text = _read(path)
-        if text is not None:
-            yield SourceText("java", f"sources/{rel}", text)
+def list_sources(
+    *,
+    sources_dir: Path | None,
+    resources_dir: Path | None,
+    apk_path: Path | None,
+    skip_packages: tuple[str, ...] = DEFAULT_SKIP_PACKAGES,
+    max_file_bytes: int = MAX_FILE_BYTES,
+    max_bundle_bytes: int = MAX_BUNDLE_BYTES,
+) -> SourceListing:
+    """Every file extraction will read, plus the ones skipped for being too large."""
+    out = SourceListing()
 
+    def add(ref: SourceRef, limit: int) -> None:
+        if ref.size < 0:
+            return
+        if ref.size > limit:
+            out.skipped_large.append(ref.path)
+        else:
+            out.refs.append(ref)
 
-def iter_resources(resources_dir: Path) -> Iterator[SourceText]:
-    for path in sorted(resources_dir.rglob("*")):
-        if not path.is_file() or not path.name.endswith(RESOURCE_SUFFIXES):
-            continue
-        rel = path.relative_to(resources_dir).as_posix()
-        # App Bundles put each module's files under <module>/ (base/res/..., base/manifest/...).
-        check = _MODULE_PREFIX.sub("", rel)
-        if check.startswith(RESOURCE_SKIP_DIRS) or check in ("AndroidManifest.xml", "manifest/AndroidManifest.xml"):
-            continue
-        if check.startswith("res/values") and not check.endswith("strings.xml"):
-            continue
-        text = _read(path)
-        if text is not None:
-            yield SourceText("resource", f"resources/{rel}", text)
+    if sources_dir and sources_dir.is_dir():
+        for path in sorted(sources_dir.rglob("*.java")):
+            rel = path.relative_to(sources_dir).as_posix()
+            if not rel.startswith(skip_packages):
+                add(SourceRef("java", f"sources/{rel}", _size(path), file=path), max_file_bytes)
+    if resources_dir and resources_dir.is_dir():
+        for path in sorted(resources_dir.rglob("*")):
+            if not path.name.endswith(RESOURCE_SUFFIXES) or not path.is_file():
+                continue
+            rel = path.relative_to(resources_dir).as_posix()
+            # App Bundles put each module's files under <module>/ (base/res/..., base/manifest/...).
+            check = _MODULE_PREFIX.sub("", rel)
+            if check.startswith(RESOURCE_SKIP_DIRS) or check in ("AndroidManifest.xml", "manifest/AndroidManifest.xml"):
+                continue
+            if check.startswith("res/values") and not check.endswith("strings.xml"):
+                continue
+            add(SourceRef("resource", f"resources/{rel}", _size(path), file=path), max_file_bytes)
+    if apk_path and apk_path.is_file():
+        try:
+            with zipfile.ZipFile(apk_path) as zf:
+                for info in zf.infolist():
+                    name = info.filename
+                    if info.is_dir() or not is_asset_path(name) or not name.endswith((".bundle", ".jsbundle", ".js")):
+                        continue
+                    add(SourceRef("bundle", name, info.file_size, zip_name=name), max_bundle_bytes)
+        except (OSError, zipfile.BadZipFile):
+            pass
+    return out
 
 
 def hermes_strings(data: bytes) -> str:
@@ -90,23 +131,23 @@ def hermes_strings(data: bytes) -> str:
     return "\n".join(x.replace("\\", "\\\\").replace("\n", "\\n") for x in strings)
 
 
-def iter_js_bundles(apk_path: Path) -> Iterator[SourceText]:
+def load(ref: SourceRef, apk_path: Path | None = None, zf: zipfile.ZipFile | None = None) -> SourceText | None:
+    """Read one listed file. Returns None if it can no longer be read."""
     try:
-        zf = zipfile.ZipFile(apk_path)
-    except (OSError, zipfile.BadZipFile):
-        return
-    with zf:
-        for info in zf.infolist():
-            name = info.filename
-            if info.is_dir() or not is_asset_path(name):
-                continue
-            if not name.endswith((".bundle", ".jsbundle", ".js")) or info.file_size > MAX_BUNDLE_BYTES:
-                continue
-            data = zf.read(info)
-            if is_hermes(data):
-                yield SourceText("hermes", name, hermes_strings(data))
-            else:
-                yield SourceText("js", name, data.decode("utf-8", errors="replace"))
+        if ref.file is not None:
+            return SourceText(ref.kind, ref.path, ref.file.read_text(encoding="utf-8", errors="replace"))
+        if zf is None:
+            if apk_path is None:
+                return None
+            with zipfile.ZipFile(apk_path) as own:
+                data = own.read(ref.zip_name)
+        else:
+            data = zf.read(ref.zip_name)
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return None
+    if is_hermes(data):
+        return SourceText("hermes", ref.path, hermes_strings(data))
+    return SourceText("js", ref.path, data.decode("utf-8", errors="replace"))
 
 
 def iter_sources(
@@ -116,9 +157,10 @@ def iter_sources(
     apk_path: Path | None,
     skip_packages: tuple[str, ...] = DEFAULT_SKIP_PACKAGES,
 ) -> Iterator[SourceText]:
-    if sources_dir and sources_dir.is_dir():
-        yield from iter_java(sources_dir, skip_packages)
-    if resources_dir and resources_dir.is_dir():
-        yield from iter_resources(resources_dir)
-    if apk_path and apk_path.is_file():
-        yield from iter_js_bundles(apk_path)
+    listing = list_sources(
+        sources_dir=sources_dir, resources_dir=resources_dir, apk_path=apk_path, skip_packages=skip_packages
+    )
+    for ref in listing.refs:
+        src = load(ref, apk_path)
+        if src is not None:
+            yield src

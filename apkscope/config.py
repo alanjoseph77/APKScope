@@ -27,6 +27,17 @@ class Settings(BaseSettings):
 
     max_upload_mb: int = 300
 
+    max_source_file_mb: float = 2
+    """Decompiled Java files and resources above this are skipped (generated tables, not API code)."""
+
+    max_bundle_mb: float = 64
+    """JS / Hermes bundles above this are skipped."""
+
+    extraction_timeout_seconds: int = 1800
+    """Stop extraction after this long and keep partial results. 0 disables the limit."""
+
+    log_level: str = "INFO"
+
     frontend_dir: Path = Path(__file__).resolve().parent.parent / "frontend" / "dist"
     """Built dashboard (npm run build). Served at / when it exists."""
 

@@ -203,10 +203,21 @@ apkscope serve --port 8000                    # dashboard at /, Swagger UI at /d
   backend, other route-shaped strings (`/rooms`, `/rooms/` + id, `/leaderboard?limit=`) are
   kept too, because template literals like `` `${API}/rooms/${id}/join` `` compile to separate
   pieces. Runtime paths (Metro, Expo, Android file paths) and library doc samples are skipped.
+- **Hermes bytecode map**: for bytecode 96 and 98 the functions are decoded too (opcode
+  tables generated from Hermes' `BytecodeList.def`), so APKScope knows which strings each
+  function uses, including object literals such as `{method: "POST"}`. A path gets the HTTP
+  method used next to it (`fetch()` with no options is `GET`; `api.get("/x")` is `GET`) and
+  the base URL loaded by the same or an enclosing function. Other versions fall back to the
+  string table only, with methods left `UNKNOWN`.
+- **App routes**: deep-link paths and route-shaped strings without an API marker next to
+  `/api/...` paths (`/experiments` beside `/api/experiments`) are tagged "app route" and are
+  not counted as API endpoints.
 - **Base URLs** also come from config shipped in `assets/` (Expo's `app.config` with
   `extra.apiUrl`, JSON / properties files) and from `strings.xml` entries such as
   `api_base_url`. If the app names no backend at all, relative paths are joined to the
-  verified (`autoVerify`) deep-link host from the manifest and marked as inferred.
+  verified (`autoVerify`) deep-link host from the manifest and marked as inferred. When
+  several base URLs compete, a base on a verified app-link host is preferred; the endpoint
+  is marked "base?" and lists the other candidates.
 - **Hosts**: junk hostnames from string tables (`*`, `e`, `hostname`, `placeholder.base`,
   `*.example`, `*.local`) are dropped. Docs, source-hosting and SDK hosts (react.dev,
   reactnative.dev, docs.expo.dev, github.com, ...) are tagged **third-party**: they stay in
@@ -383,8 +394,9 @@ repository contains nothing that secret scanners would flag.
 
 - Extraction is pattern-based on decompiled code, not a full data-flow analysis: URLs built
   at runtime from remote config, or heavily obfuscated string encryption, will be missed.
-- Hermes bundles are not decompiled: APKScope parses their string table, so URLs, paths and
-  keys are found, but HTTP methods and auth for calls inside Hermes code are unknown.
+- Hermes bundles are not decompiled to JavaScript. Methods and base URLs come from which
+  strings a function uses, not from data flow; auth headers set inside Hermes code are not
+  detected, and URLs pieced together across modules may get a guessed base.
 - Auth style is a guess from code evidence.
 - Active check results need manual confirmation, especially BOLA and missing auth on
   endpoints that may be public on purpose.

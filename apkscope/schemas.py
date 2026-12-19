@@ -225,6 +225,10 @@ class ExtractionResult(BaseModel):
     files_scanned: int = 0
     skipped_large: list[str] = Field(default_factory=list, description="Files over the size limit, not scanned")
     truncated: bool = Field(False, description="The time limit ran out; results are partial")
+    java_files_total: int = 0
+    java_files_library: dict[str, int] = Field(
+        default_factory=dict, description="Java files skipped as known library code (androidx, kotlin, ...), by package"
+    )
     base_urls: list[BaseUrl] = Field(default_factory=list)
     calls: list[ApiCall] = Field(default_factory=list)
     secrets: list[SecretFinding] = Field(default_factory=list)
@@ -260,6 +264,7 @@ class EndpointOut(BaseModel):
         default_factory=list, description="Other base URLs that could apply when the base was a guess"
     )
     app_route: bool = Field(False, description="Looks like an app screen route (deep link), not an API call")
+    app_owned: bool = Field(False, description="On code hosting, in a repository named like the app itself")
     occurrences: list[SourceLocation] = Field(default_factory=list)
 
     @property
@@ -274,6 +279,7 @@ class HostOut(BaseModel):
     endpoint_count: int
     non_production: bool = Field(description="Looks like dev/staging/test infrastructure")
     third_party: bool = Field(False, description="Docs, source hosting or SDK host; not the app's backend")
+    app_owned: bool = Field(False, description="Code-hosting host with URLs in the app developer's own repository")
     confirmed: bool = False
     confirmed_at: datetime | None = None
 

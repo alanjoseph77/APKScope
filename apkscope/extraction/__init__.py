@@ -70,14 +70,19 @@ def extract(
     refs = listing.refs
     java = [r for r in refs if r.kind == "java"]
     log.info(
-        "extraction: %d files to scan (%d Java, %d resources, %d bundles), %d skipped as too large",
-        len(refs), len(java), sum(r.kind == "resource" for r in refs), sum(r.kind == "bundle" for r in refs),
-        len(listing.skipped_large),
+        "extraction: %d files to scan (%d of %d Java files, %d resources, %d bundles); "
+        "%d Java files skipped as library code, %d files skipped as too large",
+        len(refs), len(java), listing.java_total, sum(r.kind == "resource" for r in refs),
+        sum(r.kind == "bundle" for r in refs), sum(listing.skipped_library.values()), len(listing.skipped_large),
     )
     for path in listing.skipped_large[:20]:
         log.info("extraction: skipped large file %s", path)
 
-    result = ExtractionResult(skipped_large=listing.skipped_large)
+    result = ExtractionResult(
+        skipped_large=listing.skipped_large,
+        java_files_total=listing.java_total,
+        java_files_library=dict(sorted(listing.skipped_library.items(), key=lambda kv: -kv[1])),
+    )
 
     def out_of_time() -> bool:
         if deadline is not None and time.monotonic() > deadline:

@@ -153,8 +153,8 @@ def run_extraction(
     )
     _set(engine, scan_id, progress={"stage": "inventory", "updated_at": _now_iso()})
     t0 = time.monotonic()
-    link_hosts, link_paths = _app_links(scan_id, engine)
-    endpoints, hosts = build_inventory(ex, app_link_hosts=link_hosts, app_link_paths=link_paths)
+    link_hosts, link_paths, names = _app_links(scan_id, engine)
+    endpoints, hosts = build_inventory(ex, app_link_hosts=link_hosts, app_link_paths=link_paths, app_names=names)
     log.info("scan %s: inventory built in %.1fs, %d endpoints on %d hosts", scan_id, time.monotonic() - t0, len(endpoints), len(hosts))
     with session_scope(engine) as s:
         scan = s.get(Scan, scan_id)
@@ -168,7 +168,8 @@ def run_extraction(
             was_confirmed, when = confirmed.get(h.host, (False, None))
             scan.hosts.append(
                 Host(scan_id=scan_id, host=h.host, schemes=h.schemes, endpoint_count=h.endpoint_count,
-                     non_production=h.non_production, third_party=h.third_party, confirmed=was_confirmed, confirmed_at=when)
+                     non_production=h.non_production, third_party=h.third_party, app_owned=h.app_owned,
+                     confirmed=was_confirmed, confirmed_at=when)
             )
         scan.secrets.extend(Secret.from_schema(scan_id, sec) for sec in ex.secrets)
         s.flush()
@@ -185,6 +186,11 @@ def run_extraction(
         )
         scan.extraction_stats = {
             "files_scanned": ex.files_scanned,
+            "java_files_total": ex.java_files_total,
+            "java_files_scanned": ex.java_files_total - sum(ex.java_files_library.values())
+            - sum(1 for f in ex.skipped_large if f.startswith("sources/")),
+            "java_files_library": sum(ex.java_files_library.values()),
+            "java_library_packages": dict(list(ex.java_files_library.items())[:15]),
             "files_skipped_large": len(ex.skipped_large),
             "skipped_large": ex.skipped_large[:50],
             "truncated": ex.truncated,
@@ -198,9 +204,11 @@ def run_extraction(
         }
 
 
-def _app_links(scan_id: int, engine: Engine | None) -> tuple[list[str], list[str]]:
+def _app_links(scan_id: int, engine: Engine | None) -> tuple[list[str], list[str], set[str]]:
     """(hosts of verified https deep links, e.g. edu.example.in; paths of all deep links,
-    e.g. /experiments)."""
+    e.g. /experiments; tokens of the app's package and label)."""
+    from apkscope.hosts import app_name_tokens
+
     from urllib.parse import urlsplit
 
     with session_scope(engine) as s:
@@ -216,7 +224,8 @@ def _app_links(scan_id: int, engine: Engine | None) -> tuple[list[str], list[str
         path = parts.path.split("*", 1)[0].rstrip("/.")
         if path and path not in paths:
             paths.append(path)
-    return hosts, paths
+    names = app_name_tokens(manifest.package, manifest.app_label) if manifest else set()
+    return hosts, paths, names
 
 
 def _now_iso() -> str:

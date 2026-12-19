@@ -101,6 +101,7 @@ class Endpoint(Base):
     base_url_inferred: Mapped[bool] = mapped_column(Boolean, default=False)
     base_url_candidates: Mapped[list | None] = mapped_column(JSON, nullable=True, default=list)
     app_route: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    app_owned: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     occurrences: Mapped[list] = mapped_column(JSON, default=list)
 
     @classmethod
@@ -122,6 +123,7 @@ class Endpoint(Base):
             base_url_inferred=self.base_url_inferred,
             base_url_candidates=self.base_url_candidates or [],
             app_route=bool(self.app_route),
+            app_owned=bool(self.app_owned),
             occurrences=[SourceLocation.model_validate(o) for o in self.occurrences or []],
         )
 
@@ -137,6 +139,7 @@ class Host(Base):
     endpoint_count: Mapped[int] = mapped_column(Integer, default=0)
     non_production: Mapped[bool] = mapped_column(Boolean, default=False)
     third_party: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    app_owned: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -148,6 +151,7 @@ class Host(Base):
             endpoint_count=self.endpoint_count,
             non_production=self.non_production,
             third_party=bool(self.third_party),
+            app_owned=bool(self.app_owned),
             confirmed=self.confirmed,
             confirmed_at=self.confirmed_at,
         )

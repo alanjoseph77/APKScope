@@ -77,6 +77,9 @@ class SourceRef:
 class SourceListing:
     refs: list[SourceRef] = field(default_factory=list)
     skipped_large: list[str] = field(default_factory=list)
+    java_total: int = 0
+    skipped_library: dict[str, int] = field(default_factory=dict)
+    """Java files left out because they are in a known library package, by package."""
 
 
 def _size(path: Path) -> int:
@@ -109,7 +112,11 @@ def list_sources(
     if sources_dir and sources_dir.is_dir():
         for path in sorted(sources_dir.rglob("*.java")):
             rel = path.relative_to(sources_dir).as_posix()
-            if not rel.startswith(skip_packages):
+            out.java_total += 1
+            if rel.startswith(skip_packages):
+                top = "/".join(rel.split("/")[:2]) if rel.count("/") >= 2 else rel.split("/")[0]
+                out.skipped_library[top] = out.skipped_library.get(top, 0) + 1
+            else:
                 add(SourceRef("java", f"sources/{rel}", _size(path), file=path), max_file_bytes)
     if resources_dir and resources_dir.is_dir():
         for path in sorted(resources_dir.rglob("*")):

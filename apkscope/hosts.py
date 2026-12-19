@@ -121,3 +121,39 @@ def is_non_production(host: str) -> bool:
     else:
         own = host.rsplit(".", 1)[0] if "." in host else host
     return bool(own and NON_PROD.search(own))
+
+
+# Hosts where the first path segments name an owner and a repository, so a URL there can
+# point at the app developer's own code or assets rather than a library's docs.
+CODE_HOSTING = ("github.com", "raw.githubusercontent.com", "gitlab.com", "bitbucket.org", "github.io")
+_GENERIC_NAME_PARTS = {
+    "com", "org", "net", "io", "in", "co", "dev", "app", "apps", "android", "mobile", "www", "the",
+    "main", "master", "release", "debug", "prod", "official",
+}
+
+
+def app_name_tokens(package: str | None, label: str | None = None) -> set[str]:
+    """Distinctive lower-case tokens of the app's identity: package parts ("highlandtrails",
+    "offroad") and the label squashed ("highlandtrailsoffroad")."""
+    tokens: set[str] = set()
+    for part in (package or "").lower().split("."):
+        part = re.sub(r"[^a-z0-9]", "", part)
+        if len(part) >= 5 and part not in _GENERIC_NAME_PARTS:
+            tokens.add(part)
+    squashed = re.sub(r"[^a-z0-9]", "", (label or "").lower())
+    if len(squashed) >= 5:
+        tokens.add(squashed)
+    return tokens
+
+
+def is_app_owned_url(host: str, path: str, tokens: set[str]) -> bool:
+    """A code-hosting URL whose owner or repository matches the app's own name, e.g.
+    raw.githubusercontent.com/<dev>/Highland-Trails-Offroad/... for com.highlandtrails.offroad."""
+    host = bare(host)
+    if not tokens or not any(host == d or host.endswith("." + d) for d in CODE_HOSTING):
+        return False
+    segments = [s for s in path.split("/") if s][:2]
+    if host.endswith(".github.io"):
+        segments.insert(0, host[: -len(".github.io")])
+    names = [re.sub(r"[^a-z0-9]", "", s.lower()) for s in segments]
+    return any(t in n for t in tokens for n in names if n)

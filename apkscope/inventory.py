@@ -11,7 +11,7 @@ import re
 from collections import Counter, defaultdict
 from urllib.parse import urlsplit
 
-from apkscope.hosts import is_non_production, is_third_party, is_valid_host
+from apkscope.hosts import is_app_owned_url, is_non_production, is_third_party, is_valid_host
 from apkscope.schemas import (
     ApiCall,
     AuthStyle,
@@ -181,10 +181,13 @@ def build_inventory(
     ex: ExtractionResult,
     app_link_hosts: list[str] | tuple[str, ...] = (),
     app_link_paths: list[str] | tuple[str, ...] = (),
+    app_names: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[list[EndpointOut], list[HostOut]]:
     """``app_link_hosts``: verified deep-link hosts from the manifest. They are preferred
     when several base URLs compete, and used as the base only when the code names none.
-    ``app_link_paths``: deep-link paths ("/experiments"), i.e. app screens, not API calls."""
+    ``app_link_paths``: deep-link paths ("/experiments"), i.e. app screens, not API calls.
+    ``app_names``: tokens of the app's package and label (hosts.app_name_tokens); URLs on
+    GitHub & co. whose repository matches them are the developer's own, not third-party."""
     base_set = {b.url.rstrip("/") for b in ex.base_urls}
     loc = SourceLocation(file="AndroidManifest.xml", line=0, snippet=None)
     link_bases = [BaseUrl(url=f"https://{h}", kind="deep-link", location=loc) for h in app_link_hosts]
@@ -255,18 +258,21 @@ def build_inventory(
     # API marker on a host whose API paths do have one ("/experiments" next to
     # "/api/experiments").
     screen_paths = {_normalise_path(p) for p in app_link_paths}
-    api_style_hosts = {ep.host for ep in endpoints if API_PATH.search(ep.path)}
+    hermes_has_api_paths = any(API_PATH.search(ep.path) and "js-hermes-path" in ep.sources for ep in endpoints)
     for ep in endpoints:
         if ep.method != "UNKNOWN":
             continue
         bare_path = re.sub(r"/\{[^}/]*\}$", "", ep.path) or "/"
         if bare_path in screen_paths or ep.path in screen_paths or (
-            ep.sources == ["js-hermes-path"] and ep.host in api_style_hosts and not API_PATH.search(ep.path)
+            ep.sources == ["js-hermes-path"] and hermes_has_api_paths and not API_PATH.search(ep.path)
         ):
             ep.app_route = True
 
     for ep in endpoints:
-        ep.likely_api = not ep.app_route and not is_third_party(ep.host) and (
+        ep.app_owned = is_app_owned_url(ep.host, ep.path, set(app_names))
+
+    for ep in endpoints:
+        ep.likely_api = not ep.app_route and not (is_third_party(ep.host) and not ep.app_owned) and (
             ep.method != "UNKNOWN"
             or ep.host in api_hosts
             or bool(API_PATH.search(ep.path))
@@ -280,6 +286,7 @@ def build_inventory(
 def build_hosts(endpoints: list[EndpointOut], bases: list[BaseUrl]) -> list[HostOut]:
     schemes: dict[str, set[str]] = defaultdict(set)
     counts: Counter[str] = Counter()
+    owned = {ep.host for ep in endpoints if ep.app_owned}
     for ep in endpoints:
         schemes[ep.host].add(ep.scheme)
         counts[ep.host] += 1
@@ -292,8 +299,9 @@ def build_hosts(endpoints: list[EndpointOut], bases: list[BaseUrl]) -> list[Host
             host=h,
             schemes=sorted(s),
             endpoint_count=counts[h],
-            non_production=is_non_production(h) and not is_third_party(h),
-            third_party=is_third_party(h),
+            non_production=is_non_production(h) and not (is_third_party(h) and h not in owned),
+            third_party=is_third_party(h) and h not in owned,
+            app_owned=h in owned,
         )
         for h, s in schemes.items()
         if h != "unknown-host" or counts[h]

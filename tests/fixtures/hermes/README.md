@@ -17,3 +17,8 @@ React Native / Expo builds). Its function headers are 12 bytes instead of 16.
 `learning.hbc` (bytecode 96) and `learning-v98.hbc` (bytecode 98) are `learning.js`
 compiled with `-O`: a website link and an API base in one module, screen routes next to
 `/api` routes, and a POST whose method sits in an object literal buffer in bytecode 98.
+
+`webview-game.hbc` and `chat-body.hbc` (bytecode 98) are compiled from the `.js` files of
+the same name. The first keeps a whole HTML page with an inline script in one string (a
+WebView game that sets `window.__HT_MP_URL` and opens a WebSocket); the second sends a JSON
+body without a literal method.

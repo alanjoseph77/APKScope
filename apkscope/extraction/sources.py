@@ -5,18 +5,18 @@ Three places can hold API details:
 - decoded resources (strings.xml, raw JSON/properties config files)
 - JavaScript bundles in assets/ (React Native, Cordova, Capacitor), read straight from
   the APK because jadx does not touch them. Hermes bytecode is not decompiled; its
-  string table is pulled out instead, which still exposes URLs and keys.
+  string table is parsed instead (see hermes.py), which still exposes URLs, paths and keys.
 """
 
 from __future__ import annotations
 
-import re
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from apkscope.analysis.decompiler import HERMES_MAGIC
+from apkscope.extraction.hermes import hermes_strings as _hermes_strings
+from apkscope.extraction.hermes import is_hermes
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
@@ -35,9 +35,6 @@ DEFAULT_SKIP_PACKAGES = (
 
 RESOURCE_SUFFIXES = (".xml", ".json", ".properties", ".txt", ".yaml", ".yml", ".conf", ".cfg", ".plist")
 RESOURCE_SKIP_DIRS = ("res/drawable", "res/mipmap", "res/anim", "res/animator", "res/font", "res/color", "res/layout", "res/menu", "res/navigation")
-
-_HERMES_STRING = re.compile(rb"[\x20-\x7e]{6,}")
-
 
 @dataclass(frozen=True)
 class SourceText:
@@ -80,8 +77,10 @@ def iter_resources(resources_dir: Path) -> Iterator[SourceText]:
 
 
 def hermes_strings(data: bytes) -> str:
-    """Printable strings from Hermes bytecode, one per line."""
-    return "\n".join(m.group().decode("ascii") for m in _HERMES_STRING.finditer(data))
+    """Strings from Hermes bytecode, one per line (newlines inside a string are escaped
+    so that line numbers map to string-table indexes)."""
+    strings, _method = _hermes_strings(data)
+    return "\n".join(x.replace("\\", "\\\\").replace("\n", "\\n") for x in strings)
 
 
 def iter_js_bundles(apk_path: Path) -> Iterator[SourceText]:
@@ -97,7 +96,7 @@ def iter_js_bundles(apk_path: Path) -> Iterator[SourceText]:
             if not name.endswith((".bundle", ".jsbundle", ".js")) or info.file_size > MAX_BUNDLE_BYTES:
                 continue
             data = zf.read(info)
-            if data.startswith(HERMES_MAGIC):
+            if is_hermes(data):
                 yield SourceText("hermes", name, hermes_strings(data))
             else:
                 yield SourceText("js", name, data.decode("utf-8", errors="replace"))

@@ -266,6 +266,22 @@ def _js(ctx: _Ctx) -> list[ApiCall]:
     return calls
 
 
+# --- Hermes --------------------------------------------------------------------------
+
+# One string per line. Relative API paths have no call syntax around them in bytecode, so
+# only paths that clearly look like API routes are kept (method unknown).
+_HERMES_API_PATH = re.compile(
+    r"^(/(?:api|rest|graphql|gql|v\d+(?:\.\d+)?|rpc|auth|oauth)(?:/[\w\-.~%{}:]*)*)$", re.MULTILINE | re.IGNORECASE
+)
+
+
+def _hermes_paths(ctx: _Ctx) -> list[ApiCall]:
+    return [
+        ApiCall(kind="js-hermes-path", method=None, target=m.group(1), location=ctx.loc(m.start()))
+        for m in _HERMES_API_PATH.finditer(ctx.src.text)
+    ]
+
+
 # --- entry points ----------------------------------------------------------------------
 
 
@@ -297,6 +313,9 @@ def find_calls(src: SourceText, global_constants: dict[str, str] | None = None) 
         literal_re = _URL_LITERAL_JAVA
     elif src.kind == "js":
         calls += _js(ctx)
+        literal_re = _URL_LITERAL_ANY
+    elif src.kind == "hermes":
+        calls += _hermes_paths(ctx)
         literal_re = _URL_LITERAL_ANY
     else:
         literal_re = _URL_LITERAL_ANY

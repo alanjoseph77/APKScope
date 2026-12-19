@@ -15,7 +15,7 @@ from pathlib import Path
 from apkscope.config import Settings, get_settings
 from apkscope.schemas import DecompileResult, JsBundle
 
-HERMES_MAGIC = bytes.fromhex("c61fbc03c103191f")
+from apkscope.extraction.hermes import HERMES_MAGIC
 JS_BUNDLE_HINTS = ("index.android.bundle", ".bundle", ".jsbundle")
 _ERRORS_RE = re.compile(r"finished with errors,?\s*count:\s*(\d+)", re.IGNORECASE)
 

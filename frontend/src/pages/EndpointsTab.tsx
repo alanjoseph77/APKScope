@@ -58,6 +58,7 @@ export default function EndpointsTab({ scanId, ready }: { scanId: number; ready:
                           base?
                         </span>
                       )}
+                      {r.app_owned && <span className="tag warn" title="In a repository named like this app: probably the developer's own files">own repo</span>}
                       {r.app_route && <span className="tag" title="Matches an app screen or deep-link path, not an API call">app route</span>}
                     </td>
                     <td><span className={`auth a-${r.auth_style}`} title={r.auth_evidence ?? ""}>{r.auth_style}</span></td>

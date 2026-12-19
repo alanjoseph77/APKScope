@@ -50,10 +50,10 @@ export interface SourceLocation { file: string; line: number; snippet: string | 
 export interface Endpoint {
   id: number; scheme: string; host: string; path: string; method: string; query_params: string[];
   auth_style: AuthStyle; auth_evidence: string | null; sources: string[]; likely_api: boolean;
-  base_url_inferred: boolean; base_url_candidates: string[]; app_route: boolean; occurrences: SourceLocation[];
+  base_url_inferred: boolean; base_url_candidates: string[]; app_route: boolean; app_owned: boolean; occurrences: SourceLocation[];
 }
 export interface Host {
-  id: number; host: string; schemes: string[]; endpoint_count: number; non_production: boolean; third_party: boolean;
+  id: number; host: string; schemes: string[]; endpoint_count: number; non_production: boolean; third_party: boolean; app_owned: boolean;
   confirmed: boolean; confirmed_at: string | null;
 }
 export interface Finding {

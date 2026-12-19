@@ -197,12 +197,30 @@ apkscope serve --port 8000                    # dashboard at /, Swagger UI at /d
 - **Sources**: app code from jadx (`--show-bad-code --no-imports`), skipping well-known
   library packages; `strings.xml` and raw config files; JS bundles read straight from
   `assets/`. Hermes bytecode (React Native's default since 0.70) is read by parsing its string
-  table, including UTF-16 and long strings; API-looking paths in it (`/api/...`, `/v2/...`)
-  are joined to the bundle's base URL.
+  table (bytecode 70 through 98, including the newer Hermes V1 compiler),
+  including UTF-16 and long strings; API-looking paths in it (`/api/...`, `/v2/...`)
+  are joined to the bundle's base URL. When the bundle also holds a URL for the app's own
+  backend, other route-shaped strings (`/rooms`, `/rooms/` + id, `/leaderboard?limit=`) are
+  kept too, because template literals like `` `${API}/rooms/${id}/join` `` compile to separate
+  pieces. Runtime paths (Metro, Expo, Android file paths) and library doc samples are skipped.
+- **Base URLs** also come from config shipped in `assets/` (Expo's `app.config` with
+  `extra.apiUrl`, JSON / properties files) and from `strings.xml` entries such as
+  `api_base_url`. If the app names no backend at all, relative paths are joined to the
+  verified (`autoVerify`) deep-link host from the manifest and marked as inferred.
+- **Hosts**: junk hostnames from string tables (`*`, `e`, `hostname`, `placeholder.base`,
+  `*.example`, `*.local`) are dropped. Docs, source-hosting and SDK hosts (react.dev,
+  reactnative.dev, docs.expo.dev, github.com, ...) are tagged **third-party**: they stay in
+  the inventory but never become base URLs or findings. "Non-prod" looks only at the part of
+  the name the app owner chose, so `.dev` domains and platforms such as `workers.dev` or
+  `vercel.app` are not flagged on their own (`myapp-staging.workers.dev` still is).
+- **Secrets in resources**: only the default `values/strings.xml` is scanned (translations
+  repeat it), and UI labels (`password_toggle_content_description`, `mtrl_*`, `*_hint`,
+  `*_title`) and non-ASCII values are ignored.
 - **API calls**: Retrofit annotations (including `@HTTP`, `@Headers`, `@Header`, `@Query`),
   OkHttp `Request.Builder` chains (method from `.post()`/`.method()`), Volley request
   constructors (numeric method codes), `fetch`, `axios.<verb>`, `axios.create({baseURL})`
-  instances and `{url, method}` configs. String concatenation is resolved through constants
+  instances, `new WebSocket(...)` and `{url, method}` configs. Template literals such as
+  `` `${API_BASE}/rooms` `` resolve through URL constants in the same bundle. String concatenation is resolved through constants
   across files (`ApiConfig.BASE_URL + "users/" + id` becomes `https://…/users/{id}`).
 - **Auth guess**: call-site evidence (`Authorization`/`X-Api-Key` headers, `api_key` query
   params, `Bearer`/`Basic` values) wins; otherwise auth added by an OkHttp interceptor or

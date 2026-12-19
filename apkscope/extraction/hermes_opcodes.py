@@ -2,7 +2,9 @@
 
 One entry per opcode, in opcode order: (name, operand byte sizes, 1-based operand
 numbers that are string ids, 1-based operand numbers that are function ids).
-Sources (facebook/hermes branches):
+Sources (facebook/hermes branches). DefineOwnById's 4th operand is a string id
+("Arg1[stringtable[Arg4]]") but upstream only annotates the Long form, so it is added here.
+Sources:
   bytecode 96: rn/0.82-stable
   bytecode 98: 250829098.0.0-stable
   bytecode 100: static_h
@@ -306,7 +308,7 @@ OPCODES: dict[int, tuple[tuple[str, tuple[int, ...], tuple[int, ...], tuple[int,
         ('PutOwnBySlotIdxLong', (1, 1, 4), (), ()),
         ('GetOwnBySlotIdx', (1, 1, 1), (), ()),
         ('GetOwnBySlotIdxLong', (1, 1, 4), (), ()),
-        ('DefineOwnById', (1, 1, 1, 2), (), ()),
+        ('DefineOwnById', (1, 1, 1, 2), (4,), ()),
         ('DefineOwnByIdLong', (1, 1, 1, 4), (4,), ()),
         ('DefineOwnByIndex', (1, 1, 1), (), ()),
         ('DefineOwnByIndexL', (1, 1, 4), (), ()),
@@ -528,7 +530,7 @@ OPCODES: dict[int, tuple[tuple[str, tuple[int, ...], tuple[int, ...], tuple[int,
         ('PutOwnBySlotIdxLong', (1, 1, 4), (), ()),
         ('GetOwnBySlotIdx', (1, 1, 1), (), ()),
         ('GetOwnBySlotIdxLong', (1, 1, 4), (), ()),
-        ('DefineOwnById', (1, 1, 1, 2), (), ()),
+        ('DefineOwnById', (1, 1, 1, 2), (4,), ()),
         ('DefineOwnByIdLong', (1, 1, 1, 4), (4,), ()),
         ('DefineOwnByIndex', (1, 1, 1), (), ()),
         ('DefineOwnByIndexL', (1, 1, 4), (), ()),

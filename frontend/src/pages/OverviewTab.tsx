@@ -33,6 +33,8 @@ export default function OverviewTab({ scan }: { scan: ScanDetail }) {
           <dd>{m.network_security_config ? (m.network_security_config.parse_error ?? `${m.network_security_config.source} (${m.network_security_config.domain_configs.length} domain configs)`) : "none"}</dd>
           {d && (<><dt>Decompilation</dt><dd>{d.ok ? `${d.java_files} Java files in ${d.duration_seconds}s (jadx ${d.jadx_version})` : <span className="bad">{d.message}</span>}{d.ok && d.message && <span className="muted"> · {d.message}</span>}</dd></>)}
           {d && d.js_bundles.length > 0 && (<><dt>JS bundles</dt><dd>{d.js_bundles.map((b) => `${b.path}${b.hermes ? " (Hermes)" : ""}`).join(", ")}</dd></>)}
+          {x && (x.files_skipped_large as number) > 0 && (<><dt>Skipped files</dt><dd className="warn">{x.files_skipped_large as number} file(s) over the size limit were not scanned <span className="muted">(APKSCOPE_MAX_SOURCE_FILE_MB, APKSCOPE_MAX_BUNDLE_MB)</span></dd></>)}
+          {x && (x.truncated as unknown as boolean) && (<><dt>Time limit</dt><dd className="warn">Extraction stopped at its time limit after {x.files_scanned as number} files; results are partial <span className="muted">(APKSCOPE_EXTRACTION_TIMEOUT_SECONDS)</span></dd></>)}
           {x && (x.base_urls as string[]).length > 0 && (<><dt>Base URLs</dt><dd className="mono small">{(x.base_urls as string[]).join("  ")}</dd></>)}
         </dl>
       </section>

@@ -36,7 +36,11 @@ export interface Decompile {
   ok: boolean; java_files: number; jadx_errors: number; duration_seconds: number; jadx_version: string | null;
   message: string | null; js_bundles: { path: string; size: number; hermes: boolean }[];
 }
+export interface ScanProgress {
+  stage: string; done: number; total: number; current: string | null; updated_at: string | null;
+}
 export interface ScanDetail extends ScanSummary {
+  progress: ScanProgress | null;
   manifest: Manifest | null;
   decompile: Decompile | null;
   extraction_stats: Record<string, unknown> | null;

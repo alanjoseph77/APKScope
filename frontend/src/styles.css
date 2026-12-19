@@ -124,3 +124,15 @@ pre.evidence, pre.log, .occurrence pre { background: var(--bg); border: 1px soli
 
 .empty { color: var(--muted); padding: 18px; text-align: center; }
 .error { background: #2a1416; border: 1px solid #5b1d22; color: #fecaca; padding: 8px 12px; border-radius: 6px; margin: 8px 0; }
+
+/* Scan progress */
+.progress { padding: 12px 16px; }
+.progress-label { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.progress-track { height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; position: relative; }
+.progress-fill { height: 100%; background: var(--accent); border-radius: 4px; transition: width 0.4s ease; }
+.progress-track.indeterminate .progress-fill { width: 30%; position: absolute; animation: progress-slide 1.4s ease-in-out infinite; }
+.progress-current { margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@keyframes progress-slide { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) {
+  .progress-track.indeterminate .progress-fill { animation: none; left: 0; width: 100%; opacity: 0.4; }
+}

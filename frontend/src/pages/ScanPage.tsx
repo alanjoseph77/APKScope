@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, Route, Routes, useParams } from "react-router-dom";
 import { api, isBusy, type ScanDetail } from "../api";
-import { ErrorBox, StatusPill } from "../components/ui";
+import { ErrorBox, ProgressBar, StatusPill } from "../components/ui";
 import EndpointsTab from "./EndpointsTab";
 import FindingsTab from "./FindingsTab";
 import HostsTab from "./HostsTab";
@@ -61,7 +61,7 @@ export default function ScanPage() {
           </NavLink>
         ))}
       </nav>
-      {!ready && isBusy(scan.status) && <p className="muted">Analysis is running ({scan.status}); results appear when it finishes.</p>}
+      {!ready && isBusy(scan.status) && <ProgressBar status={scan.status} progress={scan.progress} />}
       <Routes>
         <Route index element={<OverviewTab scan={scan} />} />
         <Route path="endpoints" element={<EndpointsTab scanId={id} ready={ready} />} />

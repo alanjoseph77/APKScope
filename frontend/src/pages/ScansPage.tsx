@@ -49,7 +49,7 @@ export default function ScansPage() {
   return (
     <>
       <section className="card">
-        <h2>Analyse an APK</h2>
+        <h2>Analyse an APK or App Bundle</h2>
         <div
           className={`dropzone ${dragOver ? "over" : ""}`}
           onDragOver={(e) => {
@@ -66,8 +66,8 @@ export default function ScansPage() {
           role="button"
           tabIndex={0}
         >
-          {uploading ? "Uploading…" : "Drop an .apk here or click to choose one"}
-          <input ref={input} type="file" accept=".apk" hidden onChange={(e) => upload(e.target.files?.[0])} />
+          {uploading ? "Uploading…" : "Drop an .apk or .aab here, or click to choose one"}
+          <input ref={input} type="file" accept=".apk,.aab" hidden onChange={(e) => upload(e.target.files?.[0])} />
         </div>
         <label className="check">
           <input type="checkbox" checked={decompile} onChange={(e) => setDecompile(e.target.checked)} />
@@ -104,7 +104,7 @@ export default function ScansPage() {
                   <td>
                     <Link to={`/scans/${s.id}`}>{s.package ?? "(pending)"}</Link>
                   </td>
-                  <td className="mono small">{s.filename}</td>
+                  <td className="mono small">{s.filename} <span className="tag">{s.format}</span></td>
                   <td>{fmtBytes(s.size)}</td>
                   <td>
                     <StatusPill status={s.status} />

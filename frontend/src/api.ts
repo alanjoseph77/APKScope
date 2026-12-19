@@ -9,6 +9,7 @@ export interface ScanSummary {
   filename: string;
   sha256: string;
   size: number;
+  format: "apk" | "aab";
   status: ScanStatus;
   package: string | null;
   created_at: string;

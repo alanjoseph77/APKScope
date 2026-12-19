@@ -91,7 +91,7 @@ export default function HostsTab({ scanId, ready }: { scanId: number; ready: boo
               {hosts.map((h) => (
                 <tr key={h.id}>
                   <td><input type="checkbox" disabled={!h.confirmed} checked={selected.has(h.id)} onChange={() => setSelected(toggle(selected, h.id))} aria-label={`Select ${h.host}`} /></td>
-                  <td className="mono">{h.host} {h.non_production && <span className="tag warn">non-prod</span>}</td>
+                  <td className="mono">{h.host} {h.third_party && <span className="tag" title="Docs, source hosting or SDK host. Not the app's backend; left out of findings.">third-party</span>}{h.non_production && <span className="tag warn">non-prod</span>}</td>
                   <td>{h.endpoint_count}</td>
                   <td>{h.schemes.join(", ")}</td>
                   <td>{h.confirmed ? <span className="good">confirmed {fmtDate(h.confirmed_at)}</span> : <span className="muted">not confirmed</span>}</td>

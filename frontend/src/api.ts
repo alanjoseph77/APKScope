@@ -53,7 +53,7 @@ export interface Endpoint {
   base_url_inferred: boolean; occurrences: SourceLocation[];
 }
 export interface Host {
-  id: number; host: string; schemes: string[]; endpoint_count: number; non_production: boolean;
+  id: number; host: string; schemes: string[]; endpoint_count: number; non_production: boolean; third_party: boolean;
   confirmed: boolean; confirmed_at: string | null;
 }
 export interface Finding {

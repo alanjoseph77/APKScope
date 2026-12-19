@@ -335,15 +335,18 @@ _RUNTIME_PATHS = re.compile(
 
 
 _SAMPLE_SEGMENTS = frozenset(
-    "foo bar baz foobar qux path to full acme example examples sample fixtures __tests__ _sitemap "
+    "foo bar baz foobar qux path to full acme example examples sample fixtures __tests__ _sitemap build "
     "_flight 404 non-existent normalized directory android ios app src main res drawable".split()
 )
 
 
 def _sample_path(path: str) -> bool:
-    """Doc/test strings from libraries ("/foo/bar", "/LOCATION", "/__tests__/fixtures/")."""
+    """Doc/test strings from libraries ("/foo/bar", "/LOCATION", "/__tests__/fixtures/"),
+    module paths ("/expo-router/build/views/Navigator") and dot segments ("/.")."""
     segs = [x for x in path.split("/") if x and x != "{param}"]
     if not segs or "__" in path:
+        return True
+    if any(x in (".", "..") or x.startswith(("expo-", "react-native", "@")) for x in segs):
         return True
     if segs[0].isupper() and len(segs[0]) > 1:
         return True
@@ -372,6 +375,54 @@ def _hermes_paths(ctx: _Ctx, broad: bool = False) -> list[ApiCall]:
         params = [q.split("=", 1)[0] for q in query.lstrip("?").split("&") if q]
         calls.append(ApiCall(kind="js-hermes-path", method=None, target=path, location=ctx.loc(m.start()), query_params=params))
     return calls
+
+
+_API_PREFIX = re.compile(r"^/(?:api|rest|graphql|gql|v\d+(?:\.\d+)?|rpc|auth|oauth)(?:[/?]|$)", re.IGNORECASE)
+
+
+def _hermes_pairing(src: SourceText, calls: list[ApiCall], bases: list[BaseUrl]) -> None:
+    """Use the per-function string map to set each path's HTTP method and, when a base URL
+    is loaded by the same function or one that encloses it, make the path absolute."""
+    code = src.code
+    if code is None:
+        return
+    lines = src.text.split("\n")
+    method_ids = {i: s for i, s in enumerate(lines) if s in HTTP_METHODS}
+    fetch_ids = {i for i, s in enumerate(lines) if s in ("fetch", "axios", "XMLHttpRequest")}
+    option_ids = {i for i, s in enumerate(lines) if s == "method"}
+    api_path_ids = {i for i, s in enumerate(lines) if _API_PREFIX.match(s)}
+    verb_ids = {i: s.upper() for i, s in enumerate(lines) if s in ("get", "post", "put", "patch", "delete")}
+    base_ids = {b.location.line - 1: b.url for b in bases if b.location.line >= 1}
+
+    for call in calls:
+        sid = call.location.line - 1
+        funcs = code.functions_using(sid)
+        if not funcs:
+            continue
+        used = set().union(*(code.strings_by_func[f] for f in funcs))
+        methods = {method_ids[i] for i in used if i in method_ids}
+        # A screen that navigates to "/search" and fetches "/api/search" uses both strings:
+        # the method belongs to the API path only.
+        if call.method is None and not (sid not in api_path_ids and used & api_path_ids):
+            verbs = {verb_ids[i] for i in used if i in verb_ids}
+            if len(methods) == 1:
+                call.method = methods.pop()
+            elif not methods and used & fetch_ids and not used & option_ids:
+                call.method = "GET"  # fetch() without options
+            elif not methods and len(verbs) == 1 and not used & fetch_ids:
+                call.method = verbs.pop()  # axios-style client: api.get("/v3/feed")
+        if call.target.startswith("/"):
+            found = None
+            for f in funcs:
+                for anc in code.ancestors(f):
+                    hits = [base_ids[i] for i in code.strings_by_func[anc] if i in base_ids]
+                    if hits:
+                        found = sorted(set(hits))
+                        break
+                if found:
+                    break
+            if found and len(found) == 1:
+                call.target = found[0].rstrip("/") + call.target
 
 
 def _has_app_backend(bases: list[BaseUrl]) -> bool:
@@ -429,7 +480,9 @@ def find_calls(src: SourceText, global_constants: dict[str, str] | None = None) 
         calls += _js(ctx)
         literal_re = _URL_LITERAL_ANY
     elif src.kind == "hermes":
-        calls += _hermes_paths(ctx, broad=_has_app_backend(find_base_urls(src)))
+        bases = find_base_urls(src)
+        calls += _hermes_paths(ctx, broad=_has_app_backend(bases))
+        _hermes_pairing(src, calls, bases)
         literal_re = _URL_LITERAL_ANY
     else:
         literal_re = _URL_LITERAL_ANY

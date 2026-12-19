@@ -52,17 +52,24 @@ RULES: tuple[Rule, ...] = (
 )
 
 # key = "value" in Java / JS / JSON / properties, and <string name="api_key">value</string>.
+# Quantifiers are bounded and the key must start at an identifier boundary: an unbounded
+# `[\w.-]*` here made the scan quadratic on long letter runs in minified bundles
+# (a 2 MB bundle took ~50 s).
+_KEY_WORDS = (
+    r"(?:api[_-]?key|apikey|secret|client[_-]?secret|access[_-]?token|auth[_-]?token|"
+    r"app[_-]?key|private[_-]?key|password|passwd|bearer)"
+)
 _GENERIC_ASSIGN = _r(
-    r"(?i)[\"']?([\w.-]*(?:api[_-]?key|apikey|secret|client[_-]?secret|access[_-]?token|auth[_-]?token|"
-    r"app[_-]?key|private[_-]?key|password|passwd|bearer)[\w.-]*)[\"']?\s*[:=]\s*[\"']([^\"'\s]{%d,})[\"']" % GENERIC_MIN_LENGTH
+    r"(?i)(?<![\w.-])[\"']?([\w.-]{0,40}?%s[\w.-]{0,40})[\"']?\s*[:=]\s*[\"']([^\"'\s]{%d,512})[\"']"
+    % (_KEY_WORDS, GENERIC_MIN_LENGTH)
 )
 _ANDROID_STRING = _r(
-    r"<string\s+name=\"([^\"]*(?:key|secret|token|password|passwd|credential)[^\"]*)\"[^>]*>([^<\s]{%d,})</string>" % GENERIC_MIN_LENGTH,
+    r"<string\s+name=\"([^\"]{0,80}?(?:key|secret|token|password|passwd|credential)[^\"]{0,80})\"[^>]{0,200}>([^<\s]{%d,512})</string>" % GENERIC_MIN_LENGTH,
     re.IGNORECASE,
 )
 # "X-Api-Key: 9f8e..." inside a single string, e.g. Retrofit @Headers.
 _HEADER_STRING = _r(
-    r"[\"']([\w-]*(?:key|token|secret|auth)[\w-]*)\s*:\s*(?:Bearer\s+|Basic\s+)?([^\"'\s]{%d,})[\"']" % GENERIC_MIN_LENGTH,
+    r"[\"']([\w-]{0,40}?(?:key|token|secret|auth)[\w-]{0,40})\s*:\s*(?:Bearer\s+|Basic\s+)?([^\"'\s]{%d,512})[\"']" % GENERIC_MIN_LENGTH,
     re.IGNORECASE,
 )
 _PLACEHOLDER = _r(r"(?i)(your|example|xxxx|change.?me|placeholder|dummy|sample|test|todo|\$\{|%s|%d|\{\{|<)")

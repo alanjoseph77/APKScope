@@ -22,16 +22,16 @@ class LineIndex:
         return bisect.bisect_right(self.starts, pos)
 
     def location(self, file: str, pos: int) -> SourceLocation:
+        """file:line plus a snippet of at most SNIPPET_MAX chars around pos.
+
+        Only a window around pos is searched for line ends: scanning a whole line made
+        this quadratic on minified bundles, where one line can be megabytes long."""
         n = self.line(pos)
-        start = self.starts[n - 1]
-        end = self.text.find("\n", start)
-        end = len(self.text) if end == -1 else end
-        line = self.text[start:end]
-        if len(line) > SNIPPET_MAX:  # minified JS: centre the snippet on the match
-            col = pos - start
-            lo = max(0, col - SNIPPET_MAX // 2)
-            line = line[lo : lo + SNIPPET_MAX]
-        return SourceLocation(file=file, line=n, snippet=line.strip())
+        half = SNIPPET_MAX // 2
+        lo = max(self.starts[n - 1], pos - half)
+        nl = self.text.find("\n", pos, pos + half)
+        hi = nl if nl != -1 else min(len(self.text), pos + half)
+        return SourceLocation(file=file, line=n, snippet=self.text[lo:hi].strip())
 
 
 def matching_paren(text: str, open_pos: int, limit: int = 4000) -> int:

@@ -66,7 +66,7 @@ _JS_URL_METHOD = re.compile(
     re.IGNORECASE,
 )
 _JS_METHOD_OPT = re.compile(r"\bmethod\s*:\s*[\"'`](\w+)[\"'`]", re.IGNORECASE)
-_JS_HEADER_KEY = re.compile(r"[\"']?([A-Za-z-]+)[\"']?\s*:\s*([\"'`][^\"'`]*[\"'`]|[\w$.]+\s*\+)")
+_JS_HEADER_KEY = re.compile(r"(?<![A-Za-z-])[\"']?([A-Za-z-]{1,40})[\"']?\s*:\s*([\"'`][^\"'`]*[\"'`]|[\w$.]+\s*\+)")
 
 
 def _strip_noise(url: str) -> bool:

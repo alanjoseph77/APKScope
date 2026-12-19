@@ -57,20 +57,35 @@ def join_url(base: str, target: str, style: str) -> str:
     return base.rstrip("/") + "/" + target.lstrip("/")
 
 
+class BasePicker:
+    """Chooses the base URL for relative calls. Pools and fallbacks are computed once:
+    doing this per call was O(calls x base URLs), which took minutes on large apps."""
+
+    def __init__(self, bases: list[BaseUrl]):
+        self.empty = not bases
+        self._pools: dict[bool, tuple[dict[str, str], str | None, bool]] = {}
+        for is_js in (False, True):
+            preferred = [b for b in bases if b.kind == ("js-baseurl" if is_js else "retrofit-baseurl")]
+            pool = preferred or [b for b in bases if b.kind.startswith("js") == is_js] or bases
+            by_file: dict[str, str] = {}
+            for b in pool:
+                by_file.setdefault(b.location.file, b.url)
+            counts = Counter(b.url for b in pool)
+            fallback = counts.most_common(1)[0][0] if counts else None
+            self._pools[is_js] = (by_file, fallback, len(counts) > 1)
+
+    def pick(self, call: ApiCall) -> tuple[str | None, bool]:
+        """(base, inferred) for a relative call."""
+        if self.empty:
+            return None, True
+        by_file, fallback, ambiguous = self._pools[call.kind.startswith("js")]
+        if call.location.file in by_file:
+            return by_file[call.location.file], False
+        return fallback, ambiguous
+
+
 def _pick_base(call: ApiCall, bases: list[BaseUrl]) -> tuple[str | None, bool]:
-    """Choose the base URL for a relative call. Returns (base, inferred)."""
-    if not bases:
-        return None, True
-    is_js = call.kind.startswith("js")
-    preferred = [b for b in bases if b.kind == ("js-baseurl" if is_js else "retrofit-baseurl")]
-    pool = preferred or [b for b in bases if (b.kind.startswith("js") == is_js)] or bases
-    same_file = [b for b in pool if b.location.file == call.location.file]
-    if same_file:
-        return same_file[0].url, False
-    distinct = Counter(b.url for b in pool)
-    if len(distinct) == 1:
-        return next(iter(distinct)), False
-    return distinct.most_common(1)[0][0], True
+    return BasePicker(bases).pick(call)
 
 
 def _normalise_path(path: str) -> str:
@@ -82,8 +97,11 @@ def _normalise_path(path: str) -> str:
     return path
 
 
-def resolve_call(call: ApiCall, bases: list[BaseUrl]) -> tuple[str, str, str, list[str], bool] | None:
+def resolve_call(
+    call: ApiCall, bases: list[BaseUrl] | BasePicker
+) -> tuple[str, str, str, list[str], bool] | None:
     """(scheme, host, path, query_params, base_inferred) for a call, or None."""
+    picker = bases if isinstance(bases, BasePicker) else BasePicker(bases)
     target = call.target.strip()
     inferred = False
     if "://" not in target:
@@ -91,7 +109,7 @@ def resolve_call(call: ApiCall, bases: list[BaseUrl]) -> tuple[str, str, str, li
         target = _PLACEHOLDER_PREFIX.sub("", target)
         if target == "{@Url}":
             target = "/{dynamic}"
-        base, inferred = _pick_base(call, bases)
+        base, inferred = picker.pick(call)
         if base is None:
             return "https", "unknown-host", _normalise_path(target.split("?", 1)[0]), list(call.query_params), True
         target = join_url(base, target, "retrofit" if call.kind == "retrofit" else "concat")
@@ -132,13 +150,14 @@ def guess_auth(hints: list[str]) -> tuple[AuthStyle, str | None]:
 
 def build_inventory(ex: ExtractionResult) -> tuple[list[EndpointOut], list[HostOut]]:
     base_set = {b.url.rstrip("/") for b in ex.base_urls}
+    picker = BasePicker(ex.base_urls)
     merged: dict[tuple[str, str, str, str], EndpointOut] = {}
     api_hosts: set[str] = set()
 
     for call in ex.calls:
         if call.kind == "url-literal" and call.target.rstrip("/") in base_set:
             continue  # the base URL itself is not an endpoint
-        resolved = resolve_call(call, ex.base_urls)
+        resolved = resolve_call(call, picker)
         if resolved is None:
             continue
         scheme, host, path, query, inferred = resolved
@@ -179,12 +198,14 @@ def build_inventory(ex: ExtractionResult) -> tuple[list[EndpointOut], list[HostO
     # Nor does a literal that is only the leading fragment of a concatenated URL
     # ("https://h/api/items/" + id + "/like").
     known = {(s, h, p) for (s, h, p, m) in merged if m != "UNKNOWN"}
-    known_paths: dict[str, list[str]] = defaultdict(list)
-    for s, h, p in known:
-        known_paths[h].append(p)
+    prefixes: dict[str, set[str]] = defaultdict(set)  # every parent path of a known path
+    for _s, h, p in known:
+        parts = p.split("/")
+        for i in range(1, len(parts)):
+            prefixes[h].add("/".join(parts[:i]) or "/")
 
     def redundant(s: str, h: str, p: str) -> bool:
-        return (s, h, p) in known or any(k.startswith(p.rstrip("/") + "/") for k in known_paths[h])
+        return (s, h, p) in known or (p.rstrip("/") or "/") in prefixes[h]
 
     endpoints = [ep for (s, h, p, m), ep in merged.items() if m != "UNKNOWN" or not redundant(s, h, p)]
 

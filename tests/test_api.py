@@ -227,3 +227,25 @@ def test_dashboard_is_served_when_built(isolated_settings, monkeypatch, tmp_path
         assert c.get("/api/nope").status_code == 404
         assert c.get("/../pyproject.toml").text == "<div id=root></div>"
         assert c.get("/api/health").json()["status"] == "ok"
+
+
+def test_upload_aab(isolated_settings, tmp_path):
+    """End to end with a real (synthetic) bundle: no androguard mock needed."""
+    from apkscope.api.app import create_app
+
+    from .aab_builder import build_aab, encode_xml
+
+    a = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+    data = build_aab({
+        "base/manifest/AndroidManifest.xml": encode_xml(
+            f'<manifest {a} package="com.example.bundle"><uses-sdk android:targetSdkVersion="34"/><application/></manifest>'
+        ),
+        "base/dex/classes.dex": b"dex\n035\x00",
+    })
+    with TestClient(create_app()) as c:
+        r = c.post("/api/scans?decompile=false", files={"file": ("app.aab", data)})
+        assert r.status_code == 202
+        detail = c.get(f"/api/scans/{r.json()['id']}").json()
+        assert detail["status"] == "done", detail["error"]
+        assert detail["format"] == "aab"
+        assert detail["package"] == "com.example.bundle"

@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/scans", tags=["scans"])
 @router.post("", response_model=ScanSummary, status_code=status.HTTP_202_ACCEPTED)
 def upload_apk(
     background: BackgroundTasks,
-    file: UploadFile = File(..., description="The .apk to analyse"),
+    file: UploadFile = File(..., description="The .apk or .aab (Android App Bundle) to analyse"),
     decompile: bool = Query(True, description="Run jadx after manifest analysis"),
     engine: Engine = Depends(engine_dep),
 ) -> ScanSummary:

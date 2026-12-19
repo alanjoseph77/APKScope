@@ -63,7 +63,7 @@ def _print_inventory(endpoints, hosts, secrets, limit: int = 40) -> None:
 
 def _print_detail(d: ScanDetail) -> None:
     console.rule(f"[bold]APKScope scan #{d.id}[/bold]  {d.filename}")
-    console.print(f"SHA-256  {d.sha256}\nStatus   {d.status.value}")
+    console.print(f"SHA-256  {d.sha256}\nFormat   {d.format.upper()}\nStatus   {d.status.value}")
     if d.error:
         console.print(f"[red]Error: {d.error}[/red]")
     m = d.manifest
@@ -134,13 +134,14 @@ def _print_detail(d: ScanDetail) -> None:
 
 @app.command()
 def scan(
-    apk: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True, help="Path to the .apk"),
+    apk: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True, help="Path to the .apk or .aab"),
     decompile: bool = typer.Option(True, "--decompile/--no-decompile", help="Run jadx"),
     output: Path | None = typer.Option(None, "--output", "-o", help="Write the full result as JSON"),
     as_json: bool = typer.Option(False, "--json", help="Print JSON to stdout instead of tables"),
     pdf: Path | None = typer.Option(None, "--pdf", help="Also write the PDF report here"),
 ) -> None:
-    """Analyse an APK: manifest, decompilation, API endpoints, secrets and static findings."""
+    """Analyse an APK or App Bundle (.aab): manifest, decompilation, API endpoints, secrets
+    and static findings."""
     from apkscope.db import init_db
     from apkscope.pipeline import create_scan, get_inventory, run_scan
     from apkscope.storage import UploadError

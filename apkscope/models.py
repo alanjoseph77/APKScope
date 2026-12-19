@@ -60,6 +60,7 @@ class Scan(Base):
             filename=self.filename,
             sha256=self.sha256,
             size=self.size,
+            format="aab" if self.apk_path.endswith(".aab") else "apk",
             status=ScanStatus(self.status),
             package=self.package,
             created_at=self.created_at,

@@ -352,6 +352,7 @@ class ScanSummary(BaseModel):
     filename: str
     sha256: str
     size: int
+    format: str = Field(default="apk", description="apk or aab (Android App Bundle)")
     status: ScanStatus
     package: str | None = None
     created_at: datetime

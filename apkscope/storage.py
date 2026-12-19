@@ -1,4 +1,7 @@
-"""Saving uploads safely: content-addressed names, size limit, ZIP magic check."""
+"""Saving uploads safely: content-addressed names, size limit, ZIP magic check.
+
+APKs are stored as <sha256>.apk and App Bundles as <sha256>.aab: jadx picks its
+input loader from the extension."""
 
 from __future__ import annotations
 
@@ -43,7 +46,7 @@ def store_apk(src: BinaryIO, uploads_dir: Path, max_bytes: int) -> tuple[Path, s
             for chunk in iter(lambda: src.read(CHUNK), b""):
                 if first:
                     if not chunk.startswith(ZIP_MAGIC):
-                        raise UploadError("file is not an APK (no ZIP header)")
+                        raise UploadError("file is not an APK or AAB (no ZIP header)")
                     first = False
                 size += len(chunk)
                 if size > max_bytes:
@@ -57,7 +60,9 @@ def store_apk(src: BinaryIO, uploads_dir: Path, max_bytes: int) -> tuple[Path, s
             tmp_path.unlink(missing_ok=True)
             raise
     digest = h.hexdigest()
-    final = uploads_dir / f"{digest}.apk"
+    from apkscope.analysis.aab import is_aab
+
+    final = uploads_dir / f"{digest}.{'aab' if is_aab(tmp_path) else 'apk'}"
     if final.exists():
         tmp_path.unlink(missing_ok=True)
     else:

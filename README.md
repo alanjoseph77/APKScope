@@ -29,7 +29,7 @@ as a severity-ranked report in JSON or PDF, through a CLI or a React dashboard.
 
 | # | Feature | Where |
 |---|---------|-------|
-| 1 | Upload an APK, decompile with jadx, read the manifest with androguard: package, permissions, exported components, deep links, network security config, cleartext traffic | `analysis/` |
+| 1 | Upload an APK **or an Android App Bundle (.aab)**, decompile with jadx, read the manifest (androguard for APKs, protobuf decoding for bundles): package, permissions, exported components, deep links, network security config, cleartext traffic | `analysis/` |
 | 2 | Extract server API details: base URLs, paths and methods from Retrofit, OkHttp, Volley and React Native `fetch`/`axios` bundles (Hermes too); hardcoded keys, tokens and secrets (provider regexes + entropy check) | `extraction/` |
 | 3 | Endpoint inventory: host, path, method, guessed auth (Bearer, API key, Basic, none) with evidence, every file:line | `inventory.py` |
 | 4 | Active checks on confirmed hosts: missing auth, BOLA (ID swap), rate limiting, verbose errors, CORS, HTTP vs HTTPS | `checks/` |
@@ -146,6 +146,7 @@ docker run --rm -v "$PWD:/work" -v apkscope-data:/data apkscope scan /work/app.a
 
 ```bash
 apkscope scan app.apk                         # manifest, jadx, endpoints, secrets, static findings
+apkscope scan app-release.aab                 # same for an App Bundle (Play Store / Expo EAS build)
 apkscope scan app.apk --no-decompile          # manifest + JS bundles only (seconds)
 apkscope scan app.apk -o result.json --pdf report.pdf
 apkscope scan app.apk --json | jq '.endpoints[] | select(.likely_api) | .method + " " + .host + .path'
@@ -199,6 +200,19 @@ apkscope serve --port 8000                    # dashboard at /, Swagger UI at /d
 - **Secrets**: provider patterns (AWS, Stripe, GitHub, Slack, SendGrid, Twilio, Mailgun,
   Google, FCM, JWTs, private keys, credentials in URLs) plus a generic `key = "value"` rule
   that requires Shannon entropy of at least 3.5 and drops placeholders.
+
+### App Bundles (.aab)
+
+Play Store and Expo (EAS) builds are often only available as `.aab`. APKScope accepts them
+everywhere an APK is accepted (upload, `apkscope scan app.aab`):
+
+- the protobuf manifest at `base/manifest/AndroidManifest.xml` is decoded (aapt2
+  `Resources.proto` format) and analysed like an APK manifest; components declared by
+  feature modules (`<module>/manifest/AndroidManifest.xml`) are merged in;
+- the network security config is read from `base/res/xml/` (also protobuf);
+- jadx decompiles the bundle directly, including every module's `dex/`;
+- JS bundles are picked up from `base/assets/` and feature-module `assets/`, so the
+  Hermes bundle of an Expo app is analysed too.
 
 ### Active checks
 
@@ -307,8 +321,8 @@ flowchart LR
 ```
 APKScope/
 ├── apkscope/
-│   ├── analysis/        manifest.py (androguard), netsec.py, decompiler.py (jadx)
-│   ├── extraction/      sources.py, api_calls.py, secrets.py, textutil.py
+│   ├── analysis/        manifest.py (androguard), aab.py (App Bundles), netsec.py, decompiler.py (jadx)
+│   ├── extraction/      sources.py, api_calls.py, hermes.py, secrets.py, textutil.py
 │   ├── inventory.py     endpoints, hosts, auth guessing
 │   ├── checks/          http.py (guarded client), rules.py (checks), service.py (runs)
 │   ├── reporting/       findings model, report, pdf.py
@@ -327,7 +341,7 @@ APKScope/
 ## Tests
 
 ```bash
-pytest                                # 125 tests; no jadx, APK or network needed
+pytest                                # 146 tests; no jadx, APK or network needed
 ./scripts/fetch_sample_apks.sh        # optional: two small open-source APKs
 PATH="$PWD/tools/jadx/bin:$PATH" pytest   # also runs real androguard + jadx tests
 cd frontend && npm run typecheck

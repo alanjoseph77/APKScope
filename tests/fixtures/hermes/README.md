@@ -13,3 +13,7 @@ Hermes stores as separate string pieces ("/rooms/", "/join").
 `multiplayer-v98.hbc` is the same source compiled with the Hermes V1 `hermesc` from the
 `hermes-compiler@250829098.0.19` npm package (bytecode version 98, used by newer
 React Native / Expo builds). Its function headers are 12 bytes instead of 16.
+
+`learning.hbc` (bytecode 96) and `learning-v98.hbc` (bytecode 98) are `learning.js`
+compiled with `-O`: a website link and an API base in one module, screen routes next to
+`/api` routes, and a POST whose method sits in an object literal buffer in bytecode 98.

@@ -112,6 +112,10 @@ def unquote(literal: str) -> str | None:
 
 
 def _short(expr: str) -> str:
+    # `${encodeURIComponent(id)}` -> {id}, `${String(user.id)}` -> {id}
+    inner = re.fullmatch(r"\s*[\w$.]+\s*\((.*)\)\s*", expr)
+    if inner and inner.group(1).strip():
+        expr = inner.group(1)
     m = _IDENT.search(expr)
     return _simple_name(m.group() if m else "")
 

@@ -66,6 +66,14 @@ _JS_URL_METHOD = re.compile(
     re.IGNORECASE,
 )
 _JS_METHOD_OPT = re.compile(r"\bmethod\s*:\s*[\"'`](\w+)[\"'`]", re.IGNORECASE)
+# `const API_BASE = "https://..."`, `API_URL: "https://..."`, minified `t="https://..."`.
+_JS_URL_CONST = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$.-]{0,60})[\"']?\s*[:=]\s*([\"'`])((?:https?|wss?)://[^\"'`\s$]{1,300})\2")
+_JS_BASE_NAME = re.compile(r"URL|HOST|BASE|API|ENDPOINT|SERVER|DOMAIN|ORIGIN", re.IGNORECASE)
+# Config keys that name a backend ("apiUrl", "BACKEND_HOST"), not any link ("support_url").
+_CONFIG_BASE_NAME = re.compile(r"API|BASE|HOST|SERVER|ENDPOINT|BACKEND|DOMAIN|ORIGIN", re.IGNORECASE)
+_XML_URL_STRING = re.compile(r"<string\s+name=\"([^\"]{1,80})\"[^>]{0,100}>\s*((?:https?|wss?)://[^<\s]{1,300})\s*</string>")
+_JS_WEBSOCKET = re.compile(r"\bnew\s+WebSocket\s*\(")
+_PLACEHOLDER_NAME = re.compile(r"\{([A-Za-z_$][\w$]*)\}")
 _JS_HEADER_KEY = re.compile(r"(?<![A-Za-z-])[\"']?([A-Za-z-]{1,40})[\"']?\s*:\s*([\"'`][^\"'`]*[\"'`]|[\w$.]+\s*\+)")
 
 
@@ -230,24 +238,53 @@ def _js_options(text: str, args: list[str]) -> tuple[str | None, list[str]]:
     return (mm.group(1).upper() if mm else None), hints
 
 
+def js_url_constants(text: str) -> dict[str, str]:
+    """Names assigned exactly one URL in this bundle. Minified names ("t") are reused by
+    many modules, so a name bound to two different URLs is left unresolved."""
+    seen: dict[str, set[str]] = {}
+    for m in _JS_URL_CONST.finditer(text):
+        seen.setdefault(m.group(1), set()).add(m.group(3))
+    return {name: next(iter(urls)) for name, urls in seen.items() if len(urls) == 1}
+
+
+def _resolve_js(expr: str, constants: dict[str, str]) -> tuple[str | None, bool]:
+    """resolve_concat plus `${API_BASE}/x` template parts that name a URL constant."""
+    target, ok = resolve_concat(expr, constants)
+    if target and constants:
+        def fill(m: re.Match) -> str:
+            value = constants.get(m.group(1))
+            return value.rstrip("/") if value is not None and m.start() == 0 else m.group()
+
+        target = _PLACEHOLDER_NAME.sub(fill, target, count=1)
+    return target, ok
+
+
 def _js(ctx: _Ctx) -> list[ApiCall]:
     text = ctx.src.text
     calls: list[ApiCall] = []
+    consts = js_url_constants(text)
     for m in _JS_FETCH.finditer(text):
         args = call_args(text, m.end() - 1)
         if not args:
             continue
-        target, ok = resolve_concat(args[0])
+        target, ok = _resolve_js(args[0], consts)
         if not ok or not target:
             continue
         method, hints = _js_options(text, args)
         calls.append(ApiCall(kind="js-fetch", method=method or "GET", target=target, location=ctx.loc(m.start()), auth_hints=sorted(set(hints))))
+    for m in _JS_WEBSOCKET.finditer(text):
+        args = call_args(text, m.end() - 1)
+        if not args:
+            continue
+        target, ok = _resolve_js(args[0], consts)
+        if ok and target:
+            calls.append(ApiCall(kind="js-websocket", method="GET", target=target, location=ctx.loc(m.start())))
     has_axios = "axios" in text
     for m in _JS_AXIOS.finditer(text):
         args = call_args(text, m.end() - 1)
         if not args:
             continue
-        target, ok = resolve_concat(args[0])
+        target, ok = _resolve_js(args[0], consts)
         if ok and target:
             _, hints = _js_options(text, [args[0], args[-1]] if len(args) > 1 else args)
             calls.append(ApiCall(kind="js-axios", method=m.group(1).upper(), target=target, location=ctx.loc(m.start()), auth_hints=sorted(set(hints))))
@@ -275,11 +312,76 @@ _HERMES_API_PATH = re.compile(
 )
 
 
-def _hermes_paths(ctx: _Ctx) -> list[ApiCall]:
-    return [
+# Any route-shaped string ("/rooms", "/rooms/", "/leaderboard?limit=50"). Template literals
+# such as `${API}/rooms/${id}/join` compile to separate pieces ("/rooms/", "/join"), so these
+# are only used when the same bundle also holds a URL for the app's own backend.
+_HERMES_ROUTE = re.compile(
+    r"^(/[A-Za-z0-9_~%{}:@.-]{1,60}(?:/[A-Za-z0-9_~%{}:@.-]{1,60}){0,8}/?)(\?[\w=&.%{}-]{0,120})?$", re.MULTILINE
+)
+_STATIC_FILE = re.compile(
+    r"\.(?:png|jpe?g|gif|webp|svg|ico|ttf|otf|woff2?|js|mjs|cjs|map|css|html?|mp3|mp4|m4a|wav|ogg|"
+    r"bundle|hbc|so|dex|apk|xml|txt|md|ts|tsx|jsx|db|sqlite|zip|lottie)$",
+    re.IGNORECASE,
+)
+# Paths that React Native, Metro, Expo and Android use themselves.
+_RUNTIME_PATHS = re.compile(
+    r"^/(?:status|symbolicate|message|open-url|open-stack-frame|open-in-editor|inspector|json|"
+    r"debugger-ui|debugger-proxy|hot|reload|assets|node_modules|index|logs|launch-js-devtools|"
+    r"_expo|--|onchange|events|reconnect|data|storage|sdcard|proc|system|dev|tmp|usr|etc|bin|"
+    r"android_asset|android_res|private|var|mnt|cache|files|Users|home|Library|"
+    r"\.well-known|favicon|robots|manifest|sw|static|public|src|lib|dist|build)(?:/|\?|$)",
+    re.IGNORECASE,
+)
+
+
+_SAMPLE_SEGMENTS = frozenset(
+    "foo bar baz foobar qux path to full acme example examples sample fixtures __tests__ _sitemap "
+    "_flight 404 non-existent normalized directory android ios app src main res drawable".split()
+)
+
+
+def _sample_path(path: str) -> bool:
+    """Doc/test strings from libraries ("/foo/bar", "/LOCATION", "/__tests__/fixtures/")."""
+    segs = [x for x in path.split("/") if x and x != "{param}"]
+    if not segs or "__" in path:
+        return True
+    if segs[0].isupper() and len(segs[0]) > 1:
+        return True
+    return any(x.lower() in _SAMPLE_SEGMENTS for x in segs)
+
+
+def _hermes_paths(ctx: _Ctx, broad: bool = False) -> list[ApiCall]:
+    text = ctx.src.text
+    calls = [
         ApiCall(kind="js-hermes-path", method=None, target=m.group(1), location=ctx.loc(m.start()))
-        for m in _HERMES_API_PATH.finditer(ctx.src.text)
+        for m in _HERMES_API_PATH.finditer(text)
     ]
+    if not broad:
+        return calls
+    seen = {c.target for c in calls}
+    for m in _HERMES_ROUTE.finditer(text):
+        path, query = m.group(1), m.group(2) or ""
+        if (_STATIC_FILE.search(path) or _RUNTIME_PATHS.match(path) or _sample_path(path)
+                or path.count("{") != path.count("}")):
+            continue
+        if path.endswith("/") and len(path) > 1:
+            path += "{param}"  # "/rooms/" + id
+        if path in seen:
+            continue
+        seen.add(path)
+        params = [q.split("=", 1)[0] for q in query.lstrip("?").split("&") if q]
+        calls.append(ApiCall(kind="js-hermes-path", method=None, target=path, location=ctx.loc(m.start()), query_params=params))
+    return calls
+
+
+def _has_app_backend(bases: list[BaseUrl]) -> bool:
+    from apkscope.hosts import is_third_party, is_valid_host
+
+    for b in bases:
+        host = re.sub(r"^[a-z]+://", "", b.url, flags=re.IGNORECASE).split("/", 1)[0].split(":", 1)[0].lower()
+        if is_valid_host(host) and not is_third_party(host) and not NOISE_HOSTS.match(host):
+            return True
+    return False
 
 
 # --- entry points ----------------------------------------------------------------------
@@ -295,6 +397,18 @@ def find_base_urls(src: SourceText) -> list[BaseUrl]:
             name, value = m.group(1), m.group(2)
             if "://" in value and re.search(r"URL|HOST|BASE|API|ENDPOINT|SERVER|DOMAIN", name, re.IGNORECASE):
                 out.append(BaseUrl(url=value, kind="constant", location=ctx.loc(m.start())))
+    if src.kind == "js":
+        for m in _JS_URL_CONST.finditer(src.text):
+            if _JS_BASE_NAME.search(m.group(1)):
+                out.append(BaseUrl(url=m.group(3), kind="js-baseurl", location=ctx.loc(m.start())))
+    if src.kind == "resource":
+        # Expo app.config (expo.extra.apiUrl), JSON/properties config, strings.xml api_url.
+        for m in _JS_URL_CONST.finditer(src.text):
+            if _CONFIG_BASE_NAME.search(m.group(1)):
+                out.append(BaseUrl(url=m.group(3), kind="config", location=ctx.loc(m.start())))
+        for m in _XML_URL_STRING.finditer(src.text):
+            if _CONFIG_BASE_NAME.search(m.group(1)):
+                out.append(BaseUrl(url=m.group(2), kind="config", location=ctx.loc(m.start())))
     if src.kind == "hermes":
         # The string table has no syntax; treat obvious API roots as base URLs.
         for m in re.finditer(r"^(https?://[^\s/]+(?:/api(?:/v\d+)?|/v\d+)?/?)$", src.text, re.MULTILINE):
@@ -315,7 +429,7 @@ def find_calls(src: SourceText, global_constants: dict[str, str] | None = None) 
         calls += _js(ctx)
         literal_re = _URL_LITERAL_ANY
     elif src.kind == "hermes":
-        calls += _hermes_paths(ctx)
+        calls += _hermes_paths(ctx, broad=_has_app_backend(find_base_urls(src)))
         literal_re = _URL_LITERAL_ANY
     else:
         literal_re = _URL_LITERAL_ANY

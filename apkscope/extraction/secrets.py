@@ -72,6 +72,34 @@ _HEADER_STRING = _r(
     r"[\"']([\w-]{0,40}?(?:key|token|secret|auth)[\w-]{0,40})\s*:\s*(?:Bearer\s+|Basic\s+)?([^\"'\s]{%d,512})[\"']" % GENERIC_MIN_LENGTH,
     re.IGNORECASE,
 )
+# Names of UI strings and library resources that merely mention a keyword:
+# "password_toggle_content_description", "mtrl_..._password_hint", "abc_...".
+_UI_NAME_WORDS = frozenset(
+    "description desc label title subtitle hint text message msg toggle button btn content caption "
+    "summary error prompt show hide hidden shown visibility visible dialog menu action accessibility "
+    "a11y cd tooltip placeholder header heading confirm forgot reset enter input field strength "
+    "mismatch required invalid incorrect wrong empty format help info instructions note notice "
+    "notification screen page tab view icon image alert warning toast snackbar change update "
+    "requirement rule rules policy length short long weak strong match".split()
+)
+_LIBRARY_NAME_PREFIXES = (
+    "abc_", "mtrl_", "material_", "m3_", "design_", "appbar_", "bottomsheet_", "character_counter_",
+    "clear_text_", "error_icon_", "exposed_dropdown_", "fab_", "hide_bottom_", "icon_content_",
+    "item_view_role_", "password_toggle_", "search_menu_", "searchbar_", "searchview_", "side_sheet_",
+    "status_bar_", "call_notification_", "common_google_play_services_", "fcm_", "exo_", "androidx_",
+    "catalyst_", "react_native_", "expo_", "biometric_", "fingerprint_", "autofill_",
+)
+
+
+def _is_ui_name(name: str) -> bool:
+    """True for resource/identifier names that label UI text rather than hold a credential."""
+    lower = name.lower().strip("\"'")
+    if lower.startswith(_LIBRARY_NAME_PREFIXES):
+        return True
+    words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower()
+    return any(w in _UI_NAME_WORDS for w in re.split(r"[^a-z0-9]+", words) if w)
+
+
 _PLACEHOLDER = _r(r"(?i)(your|example|xxxx|change.?me|placeholder|dummy|sample|test|todo|\$\{|%s|%d|\{\{|<)")
 _JUST_A_NAME = _r(r"^[a-z_]+$|^[A-Z_]+$|^[a-z]+(?:[A-Z][a-z]+)+$")  # identifiers, not secrets
 
@@ -96,6 +124,8 @@ def fingerprint(value: str) -> str:
 
 
 def _looks_generic_secret(value: str) -> bool:
+    if not value.isascii():
+        return False  # translated UI text (Khmer, Lao, ...) is high-entropy but never a key
     if _PLACEHOLDER.search(value) or _JUST_A_NAME.match(value):
         return False
     if "://" in value or value.startswith(("/", "@string/", "@")):
@@ -146,7 +176,7 @@ def find_secrets_with_values(src: SourceText) -> list[tuple[SecretFinding, str]]
     for pattern in (_GENERIC_ASSIGN, _ANDROID_STRING, _HEADER_STRING):
         for m in pattern.finditer(text):
             name, value = m.group(1), m.group(2)
-            if not _looks_generic_secret(value):
+            if _is_ui_name(name) or not _looks_generic_secret(value):
                 continue
             add("generic_secret", f"Possible hardcoded secret ({name})", Severity.medium, value, m.start(2))
     return out

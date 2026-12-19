@@ -10,6 +10,7 @@ Three places can hold API details:
 
 from __future__ import annotations
 
+import logging
 import re
 import zipfile
 from collections.abc import Iterator
@@ -19,6 +20,8 @@ from pathlib import Path
 from apkscope.analysis.aab import is_asset_path
 from apkscope.extraction.hermes import hermes_strings as _hermes_strings
 from apkscope.extraction.hermes import is_hermes
+
+log = logging.getLogger("apkscope.extraction")
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 """jadx Java files and resources above this are skipped (generated tables, not API code)."""
@@ -40,12 +43,19 @@ DEFAULT_SKIP_PACKAGES = (
 RESOURCE_SUFFIXES = (".xml", ".json", ".properties", ".txt", ".yaml", ".yml", ".conf", ".cfg", ".plist")
 RESOURCE_SKIP_DIRS = ("res/drawable", "res/mipmap", "res/anim", "res/animator", "res/font", "res/color", "res/layout", "res/menu", "res/navigation")
 
+# Config shipped in assets/: Expo's app.config / app.manifest (expo.extra, updates URL),
+# Capacitor/Cordova config, and plain JSON / properties / env files.
+_ASSET_CONFIG = re.compile(
+    r"(?:^|/)(?:app\.config|app\.manifest|[^/]+\.(?:json|properties|env|ya?ml|plist))$", re.IGNORECASE
+)
 _MODULE_PREFIX = re.compile(r"^[^/]+/(?=res/|manifest/)")
+# res/values-<language>[-r<REGION>][-...]/ and res/values-b+<bcp47>/: translations only.
+_LOCALE_VALUES = re.compile(r"^res/values-(?:[a-z]{2,3}(?:-r[A-Z]{2})?|b\+[\w+]+)(?:-[\w]+)*/")
 
 
 @dataclass(frozen=True)
 class SourceText:
-    kind: str  # java | resource | js | hermes
+    kind: str  # java | resource | js | hermes | hermes-raw (glued printable runs)
     path: str  # relative path shown to the user
     text: str
 
@@ -54,7 +64,7 @@ class SourceText:
 class SourceRef:
     """A file to scan, listed up front so progress can show done / total."""
 
-    kind: str  # java | resource | bundle
+    kind: str  # java | resource | bundle | config
     path: str  # relative path shown to the user
     size: int
     file: Path | None = None  # on disk (jadx output)
@@ -110,15 +120,20 @@ def list_sources(
                 continue
             if check.startswith("res/values") and not check.endswith("strings.xml"):
                 continue
+            if _LOCALE_VALUES.match(check):
+                continue  # translations (values-km, values-pt-rBR, values-b+sr+Latn) repeat values/
             add(SourceRef("resource", f"resources/{rel}", _size(path), file=path), max_file_bytes)
     if apk_path and apk_path.is_file():
         try:
             with zipfile.ZipFile(apk_path) as zf:
                 for info in zf.infolist():
                     name = info.filename
-                    if info.is_dir() or not is_asset_path(name) or not name.endswith((".bundle", ".jsbundle", ".js")):
+                    if info.is_dir() or not is_asset_path(name):
                         continue
-                    add(SourceRef("bundle", name, info.file_size, zip_name=name), max_bundle_bytes)
+                    if name.endswith((".bundle", ".jsbundle", ".js")):
+                        add(SourceRef("bundle", name, info.file_size, zip_name=name), max_bundle_bytes)
+                    elif _ASSET_CONFIG.search(name):
+                        add(SourceRef("config", name, info.file_size, zip_name=name), max_file_bytes)
         except (OSError, zipfile.BadZipFile):
             pass
     return out
@@ -127,8 +142,12 @@ def list_sources(
 def hermes_strings(data: bytes) -> str:
     """Strings from Hermes bytecode, one per line (newlines inside a string are escaped
     so that line numbers map to string-table indexes)."""
-    strings, _method = _hermes_strings(data)
-    return "\n".join(x.replace("\\", "\\\\").replace("\n", "\\n") for x in strings)
+    return _hermes_text(data)[0]
+
+
+def _hermes_text(data: bytes) -> tuple[str, str]:
+    strings, method = _hermes_strings(data)
+    return "\n".join(x.replace("\\", "\\\\").replace("\n", "\\n") for x in strings), method
 
 
 def load(ref: SourceRef, apk_path: Path | None = None, zf: zipfile.ZipFile | None = None) -> SourceText | None:
@@ -145,8 +164,16 @@ def load(ref: SourceRef, apk_path: Path | None = None, zf: zipfile.ZipFile | Non
             data = zf.read(ref.zip_name)
     except (OSError, KeyError, zipfile.BadZipFile):
         return None
+    if ref.kind == "config":
+        return SourceText("resource", ref.path, data.decode("utf-8", errors="replace"))
     if is_hermes(data):
-        return SourceText("hermes", ref.path, hermes_strings(data))
+        text, method = _hermes_text(data)
+        if method != "string-table":
+            # Printable runs glue neighbouring strings together ("http://hostname/api/x"
+            # + "chat-alert-outline..."), so this text only feeds URL literals and secrets.
+            log.warning("%s: Hermes string table could not be parsed; falling back to a printable-text scan", ref.path)
+            return SourceText("hermes-raw", ref.path, text)
+        return SourceText("hermes", ref.path, text)
     return SourceText("js", ref.path, data.decode("utf-8", errors="replace"))
 
 

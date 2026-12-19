@@ -87,7 +87,7 @@ def extract(
 
     with ExitStack() as stack:
         zf = None
-        if apk_path and any(r.kind == "bundle" for r in refs):
+        if apk_path and any(r.zip_name for r in refs):
             try:
                 zf = stack.enter_context(zipfile.ZipFile(apk_path))
             except (OSError, zipfile.BadZipFile):

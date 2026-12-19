@@ -79,6 +79,18 @@ def _function_header_sizes(version: int) -> tuple[int, ...]:
     return (12, 16) if version >= 97 else (16, 12)
 
 
+def function_header_size(data: bytes) -> int:
+    """12 or 16: the small function header size this file's string table parses with."""
+    h = read_header(data)
+    for size in _function_header_sizes(h.version):
+        try:
+            _read_strings(data, h, size)
+            return size
+        except (HermesFormatError, struct.error):
+            continue
+    raise HermesFormatError(f"bytecode version {h.version}: no layout fits")
+
+
 def read_strings(data: bytes) -> list[str]:
     """Every string in the table, in table order. Raises HermesFormatError on bad input.
 

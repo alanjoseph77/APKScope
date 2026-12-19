@@ -58,6 +58,8 @@ class SourceText:
     kind: str  # java | resource | js | hermes | hermes-raw (glued printable runs)
     path: str  # relative path shown to the user
     text: str
+    code: object | None = field(default=None, compare=False, repr=False)
+    """For Hermes: a HermesCode map (which strings each function uses), when decodable."""
 
 
 @dataclass(frozen=True)
@@ -173,7 +175,9 @@ def load(ref: SourceRef, apk_path: Path | None = None, zf: zipfile.ZipFile | Non
             # + "chat-alert-outline..."), so this text only feeds URL literals and secrets.
             log.warning("%s: Hermes string table could not be parsed; falling back to a printable-text scan", ref.path)
             return SourceText("hermes-raw", ref.path, text)
-        return SourceText("hermes", ref.path, text)
+        from apkscope.extraction.hermes_code import build_code_map
+
+        return SourceText("hermes", ref.path, text, code=build_code_map(data))
     return SourceText("js", ref.path, data.decode("utf-8", errors="replace"))
 
 

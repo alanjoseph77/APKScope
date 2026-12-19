@@ -64,6 +64,63 @@ Settings come from `APKSCOPE_*` environment variables (or a `.env` file):
 | `APKSCOPE_MAX_UPLOAD_MB` | `300` | Upload size limit |
 | `APKSCOPE_FRONTEND_DIR` | `frontend/dist` | Built dashboard served at `/` |
 
+### Windows
+
+Install [Python 3.11+](https://www.python.org/downloads/windows/) (tick "Add python.exe to
+PATH"), a Java runtime (11 or newer) and [Git](https://git-scm.com/download/win). With winget:
+
+```powershell
+winget install Python.Python.3.11 EclipseAdoptium.Temurin.17.JRE Git.Git
+```
+
+**PowerShell**
+
+```powershell
+git clone https://github.com/alanjoseph77/APKScope.git
+cd APKScope
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1          # if blocked: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+pip install -e ".[dev]"
+
+# jadx: download, unzip into .\tools\jadx, add to PATH for this session
+$v = "1.5.7"
+Invoke-WebRequest "https://github.com/skylot/jadx/releases/download/v$v/jadx-$v.zip" -OutFile jadx.zip
+Expand-Archive jadx.zip -DestinationPath tools\jadx -Force
+Remove-Item jadx.zip
+$env:Path = "$PWD\tools\jadx\bin;$env:Path"
+# (or simply: powershell -ExecutionPolicy Bypass -File scripts\install_jadx.ps1)
+
+apkscope doctor
+apkscope scan C:\path\to\app.apk
+```
+
+**Command Prompt (cmd.exe)**
+
+```bat
+git clone https://github.com/alanjoseph77/APKScope.git
+cd APKScope
+py -3.11 -m venv .venv
+.venv\Scripts\activate.bat
+pip install -e ".[dev]"
+
+powershell -ExecutionPolicy Bypass -File scripts\install_jadx.ps1
+set PATH=%CD%\tools\jadx\bin;%PATH%
+
+apkscope doctor
+apkscope scan C:\path\to\app.apk
+```
+
+`set PATH=...` (cmd) and `$env:Path = ...` (PowerShell) only last for the current window.
+To avoid repeating it, point APKScope straight at jadx instead, once:
+
+```bat
+setx APKSCOPE_JADX_PATH "%CD%\tools\jadx\bin\jadx.bat"
+```
+
+(open a new window afterwards). Other settings work the same way, e.g.
+`set APKSCOPE_DATA_DIR=D:\apkscope-data`. To build the dashboard, install
+[Node.js](https://nodejs.org/) and run `cd frontend && npm ci && npm run build`.
+
 ### Docker
 
 The image builds the dashboard, installs jadx and a JRE, and runs as a non-root user.
@@ -128,7 +185,9 @@ apkscope serve --port 8000                    # dashboard at /, Swagger UI at /d
   table, so obfuscated resource names still work.
 - **Sources**: app code from jadx (`--show-bad-code --no-imports`), skipping well-known
   library packages; `strings.xml` and raw config files; JS bundles read straight from
-  `assets/` (Hermes bytecode is reduced to its string table).
+  `assets/`. Hermes bytecode (React Native's default since 0.70) is read by parsing its string
+  table, including UTF-16 and long strings; API-looking paths in it (`/api/...`, `/v2/...`)
+  are joined to the bundle's base URL.
 - **API calls**: Retrofit annotations (including `@HTTP`, `@Headers`, `@Header`, `@Query`),
   OkHttp `Request.Builder` chains (method from `.post()`/`.method()`), Volley request
   constructors (numeric method codes), `fetch`, `axios.<verb>`, `axios.create({baseURL})`
@@ -260,7 +319,7 @@ APKScope/
 │   └── schemas.py       Pydantic models
 ├── frontend/            React + Vite + TypeScript dashboard
 ├── tests/               pytest, no network needed
-├── scripts/             install_jadx.sh, fetch_sample_apks.sh
+├── scripts/             install_jadx.sh, install_jadx.ps1 (Windows), fetch_sample_apks.sh
 ├── docs/                screenshots
 └── Dockerfile
 ```
@@ -282,7 +341,8 @@ repository contains nothing that secret scanners would flag.
 
 - Extraction is pattern-based on decompiled code, not a full data-flow analysis: URLs built
   at runtime from remote config, or heavily obfuscated string encryption, will be missed.
-- Hermes bundles are not decompiled; only their string tables are searched.
+- Hermes bundles are not decompiled: APKScope parses their string table, so URLs, paths and
+  keys are found, but HTTP methods and auth for calls inside Hermes code are unknown.
 - Auth style is a guess from code evidence.
 - Active check results need manual confirmation, especially BOLA and missing auth on
   endpoints that may be public on purpose.

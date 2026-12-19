@@ -269,6 +269,7 @@ class HostOut(BaseModel):
     schemes: list[str]
     endpoint_count: int
     non_production: bool = Field(description="Looks like dev/staging/test infrastructure")
+    third_party: bool = Field(False, description="Docs, source hosting or SDK host; not the app's backend")
     confirmed: bool = False
     confirmed_at: datetime | None = None
 

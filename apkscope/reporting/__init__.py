@@ -107,7 +107,7 @@ def static_findings(
         ))
 
     for h in hosts:
-        if h.non_production and h.endpoint_count:
+        if h.non_production and h.endpoint_count and not h.third_party:
             out.append(FindingOut(
                 source=FindingSource.static,
                 rule_id="STATIC_NON_PRODUCTION_HOST",

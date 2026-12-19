@@ -144,8 +144,10 @@ def render_pdf(report: Report) -> bytes:
     # --- hosts & endpoints
     story.append(PageBreak())
     story.append(Paragraph("Hosts", H2))
-    rows = [["Host", "Schemes", "Endpoints", "Non-prod", "Confirmed"]] + [
-        [_p(h.host, SMALL), _p(",".join(h.schemes), SMALL), _p(h.endpoint_count, SMALL), _p("yes" if h.non_production else "", SMALL), _p("yes" if h.confirmed else "", SMALL)]
+    rows = [["Host", "Schemes", "Endpoints", "Notes", "Confirmed"]] + [
+        [_p(h.host, SMALL), _p(",".join(h.schemes), SMALL), _p(h.endpoint_count, SMALL),
+         _p(", ".join(n for n, on in (("third-party", h.third_party), ("non-prod", h.non_production)) if on), SMALL),
+         _p("yes" if h.confirmed else "", SMALL)]
         for h in report.hosts
     ]
     story.append(_table(rows, [width - 80 * mm, 20 * mm, 20 * mm, 20 * mm, 20 * mm]))

@@ -132,6 +132,7 @@ class Host(Base):
     schemes: Mapped[list] = mapped_column(JSON, default=list)
     endpoint_count: Mapped[int] = mapped_column(Integer, default=0)
     non_production: Mapped[bool] = mapped_column(Boolean, default=False)
+    third_party: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -142,6 +143,7 @@ class Host(Base):
             schemes=self.schemes or [],
             endpoint_count=self.endpoint_count,
             non_production=self.non_production,
+            third_party=bool(self.third_party),
             confirmed=self.confirmed,
             confirmed_at=self.confirmed_at,
         )

@@ -7,11 +7,11 @@ where it was found.
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from collections import Counter, defaultdict
 from urllib.parse import urlsplit
 
+from apkscope.hosts import is_non_production, is_third_party, is_valid_host
 from apkscope.schemas import (
     ApiCall,
     AuthStyle,
@@ -19,28 +19,13 @@ from apkscope.schemas import (
     EndpointOut,
     ExtractionResult,
     HostOut,
+    SourceLocation,
 )
 
 MAX_OCCURRENCES = 25
 
-NON_PROD = re.compile(
-    r"(^|[.\-])(dev|develop|development|stg|stag|staging|stage|test|testing|qa|uat|sandbox|"
-    r"preprod|pre-prod|beta|demo|local|internal|int)\d*([.\-]|$)",
-    re.IGNORECASE,
-)
 API_PATH = re.compile(r"(^|/)(api|rest|graphql|gql|v\d+(\.\d+)?|rpc|services?)(/|$)|\.json$", re.IGNORECASE)
 _PLACEHOLDER_PREFIX = re.compile(r"^\{[^}/]*\}")
-
-
-def is_non_production(host: str) -> bool:
-    if host in ("localhost", "10.0.2.2"):
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_private or ip.is_loopback or ip.is_link_local
-    except ValueError:
-        pass
-    return bool(NON_PROD.search(host))
 
 
 # --- URL joining -----------------------------------------------------------------------
@@ -62,10 +47,16 @@ class BasePicker:
     doing this per call was O(calls x base URLs), which took minutes on large apps."""
 
     def __init__(self, bases: list[BaseUrl]):
+        bases = usable_bases(bases)
+        # Verified app-link hosts from the manifest are a last resort: they say which domain
+        # the app owns, not that its API lives there.
+        fallback_only = [b for b in bases if b.kind == "deep-link"]
+        bases = [b for b in bases if b.kind != "deep-link"] or fallback_only
+        self.only_fallback = bool(bases) and bases is fallback_only
         self.empty = not bases
         self._pools: dict[bool, tuple[dict[str, str], str | None, bool]] = {}
         for is_js in (False, True):
-            preferred = [b for b in bases if b.kind == ("js-baseurl" if is_js else "retrofit-baseurl")]
+            preferred = [b for b in bases if b.kind in (("js-baseurl", "config") if is_js else ("retrofit-baseurl",))]
             pool = preferred or [b for b in bases if b.kind.startswith("js") == is_js] or bases
             by_file: dict[str, str] = {}
             for b in pool:
@@ -79,9 +70,27 @@ class BasePicker:
         if self.empty:
             return None, True
         by_file, fallback, ambiguous = self._pools[call.kind.startswith("js")]
-        if call.location.file in by_file:
+        if call.location.file in by_file and not self.only_fallback:
             return by_file[call.location.file], False
-        return fallback, ambiguous
+        return fallback, ambiguous or self.only_fallback
+
+
+def base_host(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def usable_bases(bases: list[BaseUrl]) -> list[BaseUrl]:
+    """Base URLs that can be the app's backend: a real hostname that is not a docs or
+    library host. Hermes string tables are full of junk like "https://e" or "http://*"."""
+    out = []
+    for b in bases:
+        host = base_host(b.url)
+        if is_valid_host(host) and not is_third_party(host):
+            out.append(b)
+    return out
 
 
 def _pick_base(call: ApiCall, bases: list[BaseUrl]) -> tuple[str | None, bool]:
@@ -118,7 +127,7 @@ def resolve_call(
     except ValueError:
         return None
     host = (parts.hostname or "").lower()
-    if not host or "{" in host:
+    if not host or "{" in host or not is_valid_host(host):
         return None
     if parts.port and parts.port not in (80, 443):
         host = f"{host}:{parts.port}"
@@ -148,9 +157,15 @@ def guess_auth(hints: list[str]) -> tuple[AuthStyle, str | None]:
 # --- build -----------------------------------------------------------------------------
 
 
-def build_inventory(ex: ExtractionResult) -> tuple[list[EndpointOut], list[HostOut]]:
+def build_inventory(
+    ex: ExtractionResult, app_link_hosts: list[str] | tuple[str, ...] = ()
+) -> tuple[list[EndpointOut], list[HostOut]]:
+    """``app_link_hosts``: verified deep-link hosts from the manifest, used as the base
+    for relative paths only when the code names no backend URL at all."""
     base_set = {b.url.rstrip("/") for b in ex.base_urls}
-    picker = BasePicker(ex.base_urls)
+    loc = SourceLocation(file="AndroidManifest.xml", line=0, snippet=None)
+    link_bases = [BaseUrl(url=f"https://{h}", kind="deep-link", location=loc) for h in app_link_hosts]
+    picker = BasePicker(ex.base_urls + link_bases)
     merged: dict[tuple[str, str, str, str], EndpointOut] = {}
     api_hosts: set[str] = set()
 
@@ -162,7 +177,7 @@ def build_inventory(ex: ExtractionResult) -> tuple[list[EndpointOut], list[HostO
             continue
         scheme, host, path, query, inferred = resolved
         method = (call.method or "UNKNOWN").upper()
-        if call.kind != "url-literal":
+        if call.kind != "url-literal" and not is_third_party(host):
             api_hosts.add(host)
         hints = list(call.auth_hints)
         evidence_prefix = ""
@@ -210,7 +225,7 @@ def build_inventory(ex: ExtractionResult) -> tuple[list[EndpointOut], list[HostO
     endpoints = [ep for (s, h, p, m), ep in merged.items() if m != "UNKNOWN" or not redundant(s, h, p)]
 
     for ep in endpoints:
-        ep.likely_api = (
+        ep.likely_api = not is_third_party(ep.host) and (
             ep.method != "UNKNOWN"
             or ep.host in api_hosts
             or bool(API_PATH.search(ep.path))
@@ -228,11 +243,20 @@ def build_hosts(endpoints: list[EndpointOut], bases: list[BaseUrl]) -> list[Host
         schemes[ep.host].add(ep.scheme)
         counts[ep.host] += 1
     for b in bases:
-        parts = urlsplit(b.url)
-        if parts.hostname:
-            schemes[parts.hostname.lower()].add(parts.scheme.lower())
-    return [
-        HostOut(host=h, schemes=sorted(s), endpoint_count=counts[h], non_production=is_non_production(h.split(":", 1)[0]))
-        for h, s in sorted(schemes.items(), key=lambda kv: (-counts[kv[0]], kv[0]))
+        host = base_host(b.url)
+        if is_valid_host(host):
+            schemes[host].add(urlsplit(b.url).scheme.lower())
+    hosts = [
+        HostOut(
+            host=h,
+            schemes=sorted(s),
+            endpoint_count=counts[h],
+            non_production=is_non_production(h),
+            third_party=is_third_party(h),
+        )
+        for h, s in schemes.items()
         if h != "unknown-host" or counts[h]
     ]
+    # The app's own hosts first, then docs and library hosts.
+    hosts.sort(key=lambda x: (x.third_party, -x.endpoint_count, x.host))
+    return hosts

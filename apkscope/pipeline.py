@@ -19,7 +19,7 @@ from apkscope.analysis.manifest import ManifestError, analyze_apk
 from apkscope.config import Settings, get_settings
 from apkscope.db import session_scope
 from apkscope.extraction import Progress, extract
-from apkscope.inventory import build_inventory
+from apkscope.inventory import build_inventory, usable_bases
 from apkscope.models import CheckRun, Endpoint, Finding, Host, Scan, Secret, utcnow
 from apkscope.reporting import Report, build_report, static_findings
 from apkscope.schemas import CheckRunStatus, DecompileResult, ScanDetail, ScanStatus
@@ -153,7 +153,7 @@ def run_extraction(
     )
     _set(engine, scan_id, progress={"stage": "inventory", "updated_at": _now_iso()})
     t0 = time.monotonic()
-    endpoints, hosts = build_inventory(ex)
+    endpoints, hosts = build_inventory(ex, app_link_hosts=_app_link_hosts(scan_id, engine))
     log.info("scan %s: inventory built in %.1fs, %d endpoints on %d hosts", scan_id, time.monotonic() - t0, len(endpoints), len(hosts))
     with session_scope(engine) as s:
         scan = s.get(Scan, scan_id)
@@ -167,7 +167,7 @@ def run_extraction(
             was_confirmed, when = confirmed.get(h.host, (False, None))
             scan.hosts.append(
                 Host(scan_id=scan_id, host=h.host, schemes=h.schemes, endpoint_count=h.endpoint_count,
-                     non_production=h.non_production, confirmed=was_confirmed, confirmed_at=when)
+                     non_production=h.non_production, third_party=h.third_party, confirmed=was_confirmed, confirmed_at=when)
             )
         scan.secrets.extend(Secret.from_schema(scan_id, sec) for sec in ex.secrets)
         s.flush()
@@ -192,9 +192,25 @@ def run_extraction(
             "likely_api_endpoints": sum(1 for e in endpoints if e.likely_api),
             "hosts": len(hosts),
             "secrets": len(ex.secrets),
-            "base_urls": sorted({b.url for b in ex.base_urls}),
+            "base_urls": sorted({b.url for b in usable_bases(ex.base_urls)}),
             "global_auth_hints": ex.global_auth_hints,
         }
+
+
+def _app_link_hosts(scan_id: int, engine: Engine | None) -> list[str]:
+    """Hosts of verified (autoVerify) https deep links, e.g. edu.example.in."""
+    from urllib.parse import urlsplit
+
+    with session_scope(engine) as s:
+        scan = s.get(Scan, scan_id)
+        manifest = scan.detail().manifest if scan else None
+    hosts: list[str] = []
+    for link in manifest.deep_links if manifest else []:
+        parts = urlsplit(link.url)
+        if link.auto_verify and parts.scheme == "https" and parts.hostname and "*" not in parts.hostname:
+            if parts.hostname not in hosts:
+                hosts.append(parts.hostname)
+    return hosts
 
 
 def _now_iso() -> str:

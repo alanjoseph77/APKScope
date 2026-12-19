@@ -26,13 +26,22 @@ SEVERITY_STYLE = {
 SEVERITY_ORDER = [Severity.critical, Severity.high, Severity.medium, Severity.low, Severity.info]
 
 
+def _host_notes(h) -> str:
+    notes = []
+    if h.third_party:
+        notes.append("[dim]third-party[/dim]")
+    if h.non_production:
+        notes.append("[yellow]non-prod[/yellow]")
+    return " ".join(notes)
+
+
 def _print_inventory(endpoints, hosts, secrets, limit: int = 40) -> None:
     if hosts:
         t = Table(title=f"Hosts ({len(hosts)})")
-        for col in ("Host", "Schemes", "Endpoints", "Non-prod"):
+        for col in ("Host", "Schemes", "Endpoints", "Notes"):
             t.add_column(col)
         for h in hosts:
-            t.add_row(h.host, ",".join(h.schemes), str(h.endpoint_count), "[yellow]yes[/yellow]" if h.non_production else "")
+            t.add_row(h.host, ",".join(h.schemes), str(h.endpoint_count), _host_notes(h))
         console.print(t)
     api = [e for e in endpoints if e.likely_api]
     if api:
@@ -241,10 +250,10 @@ def hosts(scan_id: int = typer.Argument(..., help="Scan id from `apkscope scan`"
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     t = Table(title=f"Hosts in scan #{scan_id}")
-    for col in ("Host", "Endpoints", "Schemes", "Non-prod", "Confirmed"):
+    for col in ("Host", "Endpoints", "Schemes", "Notes", "Confirmed"):
         t.add_column(col)
     for h in host_list:
-        t.add_row(h.host, str(h.endpoint_count), ",".join(h.schemes), "yes" if h.non_production else "",
+        t.add_row(h.host, str(h.endpoint_count), ",".join(h.schemes), _host_notes(h),
                   "[green]yes[/green]" if h.confirmed else "no")
     console.print(t)
 

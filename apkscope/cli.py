@@ -157,8 +157,7 @@ def scan(
     if as_json:
         detail = run_scan(new.id, do_decompile=decompile)
     else:
-        with console.status("Analysing manifest" + (" and decompiling with jadx" if decompile else "") + "…"):
-            detail = run_scan(new.id, do_decompile=decompile)
+        detail = _run_with_status(new.id, decompile)
 
     endpoints, hosts, secrets = get_inventory(new.id)
     payload = detail.model_dump(mode="json")
@@ -182,8 +181,51 @@ def scan(
             console.print(f"JSON written to {output}")
         if pdf:
             console.print(f"PDF written to {pdf}")
+        stats = detail.extraction_stats or {}
+        if stats.get("files_skipped_large"):
+            console.print(f"[yellow]{stats['files_skipped_large']} file(s) skipped as too large "
+                          "(APKSCOPE_MAX_SOURCE_FILE_MB / APKSCOPE_MAX_BUNDLE_MB).[/yellow]")
+        if stats.get("truncated"):
+            console.print("[yellow]Extraction hit its time limit; results are partial "
+                          "(APKSCOPE_EXTRACTION_TIMEOUT_SECONDS).[/yellow]")
     if detail.status.value == "failed":
         raise typer.Exit(1)
+
+
+def _run_with_status(scan_id: int, decompile: bool):
+    """Run the scan in a worker thread and show its stage and file progress."""
+    import threading
+
+    from apkscope.pipeline import get_scan_detail, run_scan
+
+    box: dict = {}
+
+    def work() -> None:
+        try:
+            box["detail"] = run_scan(scan_id, do_decompile=decompile)
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the main thread
+            box["error"] = exc
+
+    labels = {"analyzing": "Analysing manifest", "decompiling": "Decompiling with jadx",
+              "extracting": "Extracting APIs and secrets", "listing": "Listing files",
+              "constants": "Reading constants", "scanning": "Scanning files", "inventory": "Building endpoint inventory"}
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    with console.status("Starting…") as status:
+        while t.is_alive():
+            t.join(0.5)
+            try:
+                p = get_scan_detail(scan_id).progress
+            except Exception:  # noqa: BLE001 - progress is cosmetic
+                p = None
+            if p is not None:
+                text = labels.get(p.stage, p.stage)
+                if p.total:
+                    text += f" {p.done:,}/{p.total:,} ({100 * p.done // p.total}%)"
+                status.update(text + "…")
+    if "error" in box:
+        raise box["error"]
+    return box["detail"]
 
 
 @app.command()
@@ -313,6 +355,9 @@ def serve(
     """Start the API server (Swagger UI at /docs)."""
     import uvicorn
 
+    from apkscope.logs import configure_logging
+
+    configure_logging(get_settings().log_level)
     uvicorn.run("apkscope.api.app:app", host=host, port=port, reload=reload)
 
 

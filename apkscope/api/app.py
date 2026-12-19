@@ -14,12 +14,17 @@ from apkscope.analysis.decompiler import jadx_version
 from apkscope.api.routes import checks, inventory, reports, scans
 from apkscope.config import get_settings
 from apkscope.db import init_db
+from apkscope.logs import configure_logging
+from apkscope.pipeline import recover_interrupted
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    get_settings().ensure_dirs()
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    settings.ensure_dirs()
     init_db()
+    recover_interrupted()
     yield
 
 

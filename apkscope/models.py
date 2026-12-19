@@ -22,6 +22,7 @@ from apkscope.schemas import (
     SourceLocation,
     ManifestReport,
     ScanDetail,
+    ScanProgress,
     ScanStatus,
     ScanSummary,
 )
@@ -45,6 +46,7 @@ class Scan(Base):
     manifest_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     decompile_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     extraction_stats: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    progress: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -71,6 +73,7 @@ class Scan(Base):
     def detail(self) -> ScanDetail:
         return ScanDetail(
             **self.summary().model_dump(),
+            progress=ScanProgress.model_validate(self.progress) if self.progress else None,
             manifest=ManifestReport.model_validate(self.manifest_json) if self.manifest_json else None,
             decompile=DecompileResult.model_validate(self.decompile_json) if self.decompile_json else None,
             extraction_stats=self.extraction_stats,

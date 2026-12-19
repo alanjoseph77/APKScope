@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import time
 from pathlib import Path
 from typing import BinaryIO
 
@@ -17,14 +18,17 @@ from apkscope.analysis.decompiler import decompile
 from apkscope.analysis.manifest import ManifestError, analyze_apk
 from apkscope.config import Settings, get_settings
 from apkscope.db import session_scope
-from apkscope.extraction import extract
+from apkscope.extraction import Progress, extract
 from apkscope.inventory import build_inventory
-from apkscope.models import Endpoint, Finding, Host, Scan, Secret, utcnow
+from apkscope.models import CheckRun, Endpoint, Finding, Host, Scan, Secret, utcnow
 from apkscope.reporting import Report, build_report, static_findings
-from apkscope.schemas import DecompileResult, ScanDetail, ScanStatus
+from apkscope.schemas import CheckRunStatus, DecompileResult, ScanDetail, ScanStatus
 from apkscope.storage import safe_filename, store_apk
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("apkscope.pipeline")
+
+PROGRESS_INTERVAL_SECONDS = 1.0
+INTERRUPTED = "Interrupted: the server stopped while this was running. Click Re-run to start it again."
 
 
 def create_scan(
@@ -69,35 +73,56 @@ def run_scan(
             raise LookupError(f"scan {scan_id} not found")
         apk_path = Path(scan.apk_path)
 
+    started = time.monotonic()
+
+    def stage(status: ScanStatus, **fields) -> None:
+        log.info("scan %s: %s (%.1fs)", scan_id, status.value, time.monotonic() - started)
+        _set(engine, scan_id, status=status.value, progress={"stage": status.value, "updated_at": _now_iso()}, **fields)
+
     try:
-        _set(engine, scan_id, status=ScanStatus.analyzing.value, error=None)
+        stage(ScanStatus.analyzing, error=None)
         manifest = analyze_apk(apk_path)
         _set(engine, scan_id, package=manifest.package, manifest_json=manifest.model_dump(mode="json"))
+        log.info("scan %s: manifest read, package %s", scan_id, manifest.package)
 
         result: DecompileResult | None = None
         if do_decompile:
-            _set(engine, scan_id, status=ScanStatus.decompiling.value)
+            stage(ScanStatus.decompiling)
             out_dir = settings.decompiled_dir / str(scan_id)
             if out_dir.exists():
                 shutil.rmtree(out_dir)
             result = decompile(apk_path, out_dir, settings)
             _set(engine, scan_id, decompile_json=result.model_dump(mode="json"))
+            log.info(
+                "scan %s: jadx finished in %.0fs, %d Java files (ok=%s)",
+                scan_id, result.duration_seconds or 0, result.java_files, result.ok,
+            )
 
-        _set(engine, scan_id, status=ScanStatus.extracting.value)
-        run_extraction(scan_id, apk_path, result, engine=engine)
+        stage(ScanStatus.extracting)
+        run_extraction(scan_id, apk_path, result, engine=engine, settings=settings)
 
-        _set(engine, scan_id, status=ScanStatus.done.value, finished_at=utcnow())
+        _set(engine, scan_id, status=ScanStatus.done.value, finished_at=utcnow(), progress=None)
+        log.info("scan %s: done in %.1fs", scan_id, time.monotonic() - started)
     except ManifestError as exc:
-        _set(engine, scan_id, status=ScanStatus.failed.value, error=str(exc), finished_at=utcnow())
-    except Exception as exc:  # noqa: BLE001 - surface anything unexpected on the scan
+        log.warning("scan %s failed: %s", scan_id, exc)
+        _set(engine, scan_id, status=ScanStatus.failed.value, error=str(exc), finished_at=utcnow(), progress=None)
+    except BaseException as exc:  # noqa: BLE001 - surface anything unexpected on the scan
         log.exception("scan %s failed", scan_id)
-        _set(engine, scan_id, status=ScanStatus.failed.value, error=f"{type(exc).__name__}: {exc}", finished_at=utcnow())
+        _set(engine, scan_id, status=ScanStatus.failed.value, error=f"{type(exc).__name__}: {exc}",
+             finished_at=utcnow(), progress=None)
+        if not isinstance(exc, Exception):
+            raise  # KeyboardInterrupt / SystemExit: record it, then let it stop the process
 
     return get_scan_detail(scan_id, engine=engine)
 
 
 def run_extraction(
-    scan_id: int, apk_path: Path, decompiled: DecompileResult | None, *, engine: Engine | None = None
+    scan_id: int,
+    apk_path: Path,
+    decompiled: DecompileResult | None,
+    *,
+    engine: Engine | None = None,
+    settings: Settings | None = None,
 ) -> None:
     """Extract API calls and secrets, build the inventory and replace the scan's rows.
 
@@ -105,8 +130,31 @@ def run_extraction(
     """
     sources = Path(decompiled.sources_dir) if decompiled and decompiled.sources_dir else None
     resources = Path(decompiled.resources_dir) if decompiled and decompiled.resources_dir else None
-    ex = extract(sources_dir=sources, resources_dir=resources, apk_path=apk_path)
+    settings = settings or get_settings()
+    last = 0.0
+
+    def on_progress(p: Progress) -> None:
+        nonlocal last
+        now = time.monotonic()
+        if now - last < PROGRESS_INTERVAL_SECONDS and p.done != p.total:
+            return
+        last = now
+        _set(engine, scan_id, progress={"stage": p.stage, "done": p.done, "total": p.total,
+                                         "current": p.current, "updated_at": _now_iso()})
+
+    ex = extract(
+        sources_dir=sources,
+        resources_dir=resources,
+        apk_path=apk_path,
+        max_file_bytes=int(settings.max_source_file_mb * 1024 * 1024),
+        max_bundle_bytes=int(settings.max_bundle_mb * 1024 * 1024),
+        timeout_seconds=settings.extraction_timeout_seconds or None,
+        on_progress=on_progress,
+    )
+    _set(engine, scan_id, progress={"stage": "inventory", "updated_at": _now_iso()})
+    t0 = time.monotonic()
     endpoints, hosts = build_inventory(ex)
+    log.info("scan %s: inventory built in %.1fs, %d endpoints on %d hosts", scan_id, time.monotonic() - t0, len(endpoints), len(hosts))
     with session_scope(engine) as s:
         scan = s.get(Scan, scan_id)
         confirmed = {h.host: (h.confirmed, h.confirmed_at) for h in scan.hosts}
@@ -136,6 +184,9 @@ def run_extraction(
         )
         scan.extraction_stats = {
             "files_scanned": ex.files_scanned,
+            "files_skipped_large": len(ex.skipped_large),
+            "skipped_large": ex.skipped_large[:50],
+            "truncated": ex.truncated,
             "calls": len(ex.calls),
             "endpoints": len(endpoints),
             "likely_api_endpoints": sum(1 for e in endpoints if e.likely_api),
@@ -144,6 +195,30 @@ def run_extraction(
             "base_urls": sorted({b.url for b in ex.base_urls}),
             "global_auth_hints": ex.global_auth_hints,
         }
+
+
+def _now_iso() -> str:
+    return utcnow().isoformat()
+
+
+def recover_interrupted(*, engine: Engine | None = None) -> int:
+    """Mark scans and check runs left running by a previous server process as failed.
+
+    Background work dies with the server, so anything still "running" at startup will
+    never finish on its own. Returns how many rows were changed.
+    """
+    busy = [ScanStatus.queued.value, ScanStatus.analyzing.value, ScanStatus.decompiling.value, ScanStatus.extracting.value]
+    changed = 0
+    with session_scope(engine) as s:
+        for scan in s.query(Scan).filter(Scan.status.in_(busy)):
+            scan.status, scan.error, scan.finished_at, scan.progress = ScanStatus.failed.value, INTERRUPTED, utcnow(), None
+            changed += 1
+        for run in s.query(CheckRun).filter(CheckRun.status.in_([CheckRunStatus.queued.value, CheckRunStatus.running.value])):
+            run.status, run.error, run.finished_at = CheckRunStatus.failed.value, INTERRUPTED, utcnow()
+            changed += 1
+    if changed:
+        log.warning("marked %d interrupted scan(s)/check run(s) as failed", changed)
+    return changed
 
 
 def get_scan_detail(scan_id: int, *, engine: Engine | None = None) -> ScanDetail:

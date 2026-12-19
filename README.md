@@ -206,9 +206,14 @@ apkscope serve --port 8000                    # dashboard at /, Swagger UI at /d
 - **Hermes bytecode map**: for bytecode 96 and 98 the functions are decoded too (opcode
   tables generated from Hermes' `BytecodeList.def`), so APKScope knows which strings each
   function uses, including object literals such as `{method: "POST"}`. A path gets the HTTP
-  method used next to it (`fetch()` with no options is `GET`; `api.get("/x")` is `GET`) and
+  method used next to it (`fetch()` with no options is `GET`, with a `body` but no literal
+  method it is `POST`; `api.get("/x")` is `GET`) and
   the base URL loaded by the same or an enclosing function. Other versions fall back to the
   string table only, with methods left `UNKNOWN`.
+- **Embedded web code**: a Hermes string that is itself HTML or JavaScript (a WebView page,
+  an injected script) is scanned like a JS bundle: `window.__API_URL = window.__API_URL ||
+  "https://..."` becomes a base URL, and `fetch(...)`, `new WebSocket(BASE.replace(/^http/,
+  "ws") + "/room/" + id)` and path literals in it are resolved against it.
 - **App routes**: deep-link paths and route-shaped strings without an API marker next to
   `/api/...` paths (`/experiments` beside `/api/experiments`) are tagged "app route" and are
   not counted as API endpoints.
@@ -218,6 +223,12 @@ apkscope serve --port 8000                    # dashboard at /, Swagger UI at /d
   verified (`autoVerify`) deep-link host from the manifest and marked as inferred. When
   several base URLs compete, a base on a verified app-link host is preferred; the endpoint
   is marked "base?" and lists the other candidates.
+- **Library code**: jadx output in well-known library packages (androidx, kotlin, okhttp,
+  com.facebook, ...) is skipped on purpose. The Overview shows "N of M Java files" and which
+  packages were skipped.
+- **Your own repository**: GitHub / GitLab / Bitbucket URLs whose owner or repository
+  matches the app's package or name (e.g. `.../Highland-Trails-Offroad/...` for
+  `com.highlandtrails.offroad`) are tagged "own repo" instead of third-party.
 - **Hosts**: junk hostnames from string tables (`*`, `e`, `hostname`, `placeholder.base`,
   `*.example`, `*.local`) are dropped. Docs, source-hosting and SDK hosts (react.dev,
   reactnative.dev, docs.expo.dev, github.com, ...) are tagged **third-party**: they stay in

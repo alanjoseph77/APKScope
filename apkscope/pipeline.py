@@ -153,7 +153,8 @@ def run_extraction(
     )
     _set(engine, scan_id, progress={"stage": "inventory", "updated_at": _now_iso()})
     t0 = time.monotonic()
-    endpoints, hosts = build_inventory(ex, app_link_hosts=_app_link_hosts(scan_id, engine))
+    link_hosts, link_paths = _app_links(scan_id, engine)
+    endpoints, hosts = build_inventory(ex, app_link_hosts=link_hosts, app_link_paths=link_paths)
     log.info("scan %s: inventory built in %.1fs, %d endpoints on %d hosts", scan_id, time.monotonic() - t0, len(endpoints), len(hosts))
     with session_scope(engine) as s:
         scan = s.get(Scan, scan_id)
@@ -197,20 +198,25 @@ def run_extraction(
         }
 
 
-def _app_link_hosts(scan_id: int, engine: Engine | None) -> list[str]:
-    """Hosts of verified (autoVerify) https deep links, e.g. edu.example.in."""
+def _app_links(scan_id: int, engine: Engine | None) -> tuple[list[str], list[str]]:
+    """(hosts of verified https deep links, e.g. edu.example.in; paths of all deep links,
+    e.g. /experiments)."""
     from urllib.parse import urlsplit
 
     with session_scope(engine) as s:
         scan = s.get(Scan, scan_id)
         manifest = scan.detail().manifest if scan else None
     hosts: list[str] = []
+    paths: list[str] = []
     for link in manifest.deep_links if manifest else []:
         parts = urlsplit(link.url)
         if link.auto_verify and parts.scheme == "https" and parts.hostname and "*" not in parts.hostname:
             if parts.hostname not in hosts:
                 hosts.append(parts.hostname)
-    return hosts
+        path = parts.path.split("*", 1)[0].rstrip("/.")
+        if path and path not in paths:
+            paths.append(path)
+    return hosts, paths
 
 
 def _now_iso() -> str:

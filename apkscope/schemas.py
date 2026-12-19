@@ -256,6 +256,10 @@ class EndpointOut(BaseModel):
     sources: list[str] = Field(default_factory=list, description="Extractor kinds that found it")
     likely_api: bool = True
     base_url_inferred: bool = False
+    base_url_candidates: list[str] = Field(
+        default_factory=list, description="Other base URLs that could apply when the base was a guess"
+    )
+    app_route: bool = Field(False, description="Looks like an app screen route (deep link), not an API call")
     occurrences: list[SourceLocation] = Field(default_factory=list)
 
     @property

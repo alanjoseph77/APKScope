@@ -99,6 +99,8 @@ class Endpoint(Base):
     sources: Mapped[list] = mapped_column(JSON, default=list)
     likely_api: Mapped[bool] = mapped_column(Boolean, default=True)
     base_url_inferred: Mapped[bool] = mapped_column(Boolean, default=False)
+    base_url_candidates: Mapped[list | None] = mapped_column(JSON, nullable=True, default=list)
+    app_route: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     occurrences: Mapped[list] = mapped_column(JSON, default=list)
 
     @classmethod
@@ -118,6 +120,8 @@ class Endpoint(Base):
             sources=self.sources or [],
             likely_api=self.likely_api,
             base_url_inferred=self.base_url_inferred,
+            base_url_candidates=self.base_url_candidates or [],
+            app_route=bool(self.app_route),
             occurrences=[SourceLocation.model_validate(o) for o in self.occurrences or []],
         )
 

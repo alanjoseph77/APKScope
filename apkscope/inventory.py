@@ -46,33 +46,53 @@ class BasePicker:
     """Chooses the base URL for relative calls. Pools and fallbacks are computed once:
     doing this per call was O(calls x base URLs), which took minutes on large apps."""
 
-    def __init__(self, bases: list[BaseUrl]):
+    def __init__(self, bases: list[BaseUrl], preferred_hosts: list[str] | tuple[str, ...] = ()):
         bases = usable_bases(bases)
+        preferred_hosts = set(preferred_hosts)
         # Verified app-link hosts from the manifest are a last resort: they say which domain
         # the app owns, not that its API lives there.
         fallback_only = [b for b in bases if b.kind == "deep-link"]
         bases = [b for b in bases if b.kind != "deep-link"] or fallback_only
         self.only_fallback = bool(bases) and bases is fallback_only
         self.empty = not bases
-        self._pools: dict[bool, tuple[dict[str, str], str | None, bool]] = {}
+        self._pools: dict[bool, tuple[dict[str, list[str]], list[str]]] = {}
+
+        def ranked(urls: list[str]) -> list[str]:
+            # Prefer a base on a verified app-link host (the domain the app owns), then the
+            # most often seen one.
+            counts = Counter(urls)
+            return sorted(counts, key=lambda u: (base_host(u) not in preferred_hosts, -counts[u], u))
+
         for is_js in (False, True):
             preferred = [b for b in bases if b.kind in (("js-baseurl", "config") if is_js else ("retrofit-baseurl",))]
             pool = preferred or [b for b in bases if b.kind.startswith("js") == is_js] or bases
-            by_file: dict[str, str] = {}
+            files: dict[str, list[str]] = defaultdict(list)
             for b in pool:
-                by_file.setdefault(b.location.file, b.url)
-            counts = Counter(b.url for b in pool)
-            fallback = counts.most_common(1)[0][0] if counts else None
-            self._pools[is_js] = (by_file, fallback, len(counts) > 1)
+                files[b.location.file].append(b.url)
+            self._pools[is_js] = ({f: ranked(u) for f, u in files.items()}, ranked([b.url for b in pool]))
+
+    def _choices(self, call: ApiCall) -> tuple[list[str], bool]:
+        by_file, overall = self._pools[call.kind.startswith("js")]
+        if call.location.file in by_file and not self.only_fallback:
+            return by_file[call.location.file], True
+        return overall, False
 
     def pick(self, call: ApiCall) -> tuple[str | None, bool]:
-        """(base, inferred) for a relative call."""
+        """(base, inferred) for a relative call. Inferred when the base came from another
+        file, from an app-link host, or when the same file holds several base URLs."""
         if self.empty:
             return None, True
-        by_file, fallback, ambiguous = self._pools[call.kind.startswith("js")]
-        if call.location.file in by_file and not self.only_fallback:
-            return by_file[call.location.file], False
-        return fallback, ambiguous or self.only_fallback
+        choices, _same_file = self._choices(call)
+        if not choices:
+            return None, True
+        return choices[0], self.only_fallback or len(choices) > 1
+
+    def candidates(self, call: ApiCall) -> list[str]:
+        """Every base URL that could apply when the choice was a guess between several."""
+        if self.empty:
+            return []
+        choices, _same_file = self._choices(call)
+        return choices if len(choices) > 1 else []
 
 
 def base_host(url: str) -> str:
@@ -158,14 +178,17 @@ def guess_auth(hints: list[str]) -> tuple[AuthStyle, str | None]:
 
 
 def build_inventory(
-    ex: ExtractionResult, app_link_hosts: list[str] | tuple[str, ...] = ()
+    ex: ExtractionResult,
+    app_link_hosts: list[str] | tuple[str, ...] = (),
+    app_link_paths: list[str] | tuple[str, ...] = (),
 ) -> tuple[list[EndpointOut], list[HostOut]]:
-    """``app_link_hosts``: verified deep-link hosts from the manifest, used as the base
-    for relative paths only when the code names no backend URL at all."""
+    """``app_link_hosts``: verified deep-link hosts from the manifest. They are preferred
+    when several base URLs compete, and used as the base only when the code names none.
+    ``app_link_paths``: deep-link paths ("/experiments"), i.e. app screens, not API calls."""
     base_set = {b.url.rstrip("/") for b in ex.base_urls}
     loc = SourceLocation(file="AndroidManifest.xml", line=0, snippet=None)
     link_bases = [BaseUrl(url=f"https://{h}", kind="deep-link", location=loc) for h in app_link_hosts]
-    picker = BasePicker(ex.base_urls + link_bases)
+    picker = BasePicker(ex.base_urls + link_bases, preferred_hosts=app_link_hosts)
     merged: dict[tuple[str, str, str, str], EndpointOut] = {}
     api_hosts: set[str] = set()
 
@@ -176,6 +199,7 @@ def build_inventory(
         if resolved is None:
             continue
         scheme, host, path, query, inferred = resolved
+        candidates = picker.candidates(call) if inferred and "://" not in call.target else []
         method = (call.method or "UNKNOWN").upper()
         if call.kind != "url-literal" and not is_third_party(host):
             api_hosts.add(host)
@@ -198,12 +222,15 @@ def build_inventory(
                 auth_evidence=(evidence_prefix + evidence) if evidence else None,
                 sources=[call.kind],
                 base_url_inferred=inferred,
+                base_url_candidates=candidates,
             )
         else:
             if call.kind not in ep.sources:
                 ep.sources.append(call.kind)
             ep.query_params = list(dict.fromkeys(ep.query_params + query))
             ep.base_url_inferred = ep.base_url_inferred and inferred
+            if not ep.base_url_inferred:
+                ep.base_url_candidates = []
             if _STRENGTH[style] > _STRENGTH[ep.auth_style]:
                 ep.auth_style, ep.auth_evidence = style, (evidence_prefix + evidence) if evidence else None
         if len(ep.occurrences) < MAX_OCCURRENCES and call.location not in ep.occurrences:
@@ -224,8 +251,22 @@ def build_inventory(
 
     endpoints = [ep for (s, h, p, m), ep in merged.items() if m != "UNKNOWN" or not redundant(s, h, p)]
 
+    # Screens, not API calls: deep-link paths, and route-shaped Hermes strings without an
+    # API marker on a host whose API paths do have one ("/experiments" next to
+    # "/api/experiments").
+    screen_paths = {_normalise_path(p) for p in app_link_paths}
+    api_style_hosts = {ep.host for ep in endpoints if API_PATH.search(ep.path)}
     for ep in endpoints:
-        ep.likely_api = not is_third_party(ep.host) and (
+        if ep.method != "UNKNOWN":
+            continue
+        bare_path = re.sub(r"/\{[^}/]*\}$", "", ep.path) or "/"
+        if bare_path in screen_paths or ep.path in screen_paths or (
+            ep.sources == ["js-hermes-path"] and ep.host in api_style_hosts and not API_PATH.search(ep.path)
+        ):
+            ep.app_route = True
+
+    for ep in endpoints:
+        ep.likely_api = not ep.app_route and not is_third_party(ep.host) and (
             ep.method != "UNKNOWN"
             or ep.host in api_hosts
             or bool(API_PATH.search(ep.path))
@@ -251,7 +292,7 @@ def build_hosts(endpoints: list[EndpointOut], bases: list[BaseUrl]) -> list[Host
             host=h,
             schemes=sorted(s),
             endpoint_count=counts[h],
-            non_production=is_non_production(h),
+            non_production=is_non_production(h) and not is_third_party(h),
             third_party=is_third_party(h),
         )
         for h, s in schemes.items()

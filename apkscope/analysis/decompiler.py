@@ -12,6 +12,7 @@ import time
 import zipfile
 from pathlib import Path
 
+from apkscope.analysis.aab import is_asset_path
 from apkscope.config import Settings, get_settings
 from apkscope.schemas import DecompileResult, JsBundle
 
@@ -48,7 +49,7 @@ def find_js_bundles(apk_path: str | Path) -> list[JsBundle]:
         with zipfile.ZipFile(apk_path) as zf:
             for info in zf.infolist():
                 name = info.filename
-                if not name.startswith("assets/") or info.is_dir():
+                if not is_asset_path(name) or info.is_dir():
                     continue
                 if not (name.endswith(JS_BUNDLE_HINTS) or name.endswith(".js")):
                     continue

@@ -278,7 +278,8 @@ def analyze_manifest_xml(
             permissions.append(
                 Permission(
                     name=name,
-                    protection_level=info[0] if len(info) > 0 else None,
+                    # "dangerous|instant" -> "dangerous": flags after the base level vary by API level
+                    protection_level=(info[0] or "").split("|")[0] or None if len(info) > 0 else None,
                     label=info[1] if len(info) > 1 else None,
                 )
             )
@@ -446,8 +447,76 @@ def load_network_security_config(apk: Any, ref: str | None) -> NetworkSecurityCo
     return None
 
 
+def _aab_permission_details(target_sdk: int | None) -> dict[str, list[str]]:
+    _quiet_androguard()
+    try:
+        from androguard.core.api_specific_resources import load_permissions
+
+        perms = load_permissions(target_sdk or 33)
+    except Exception:  # noqa: BLE001 - permission data is a nice-to-have
+        return {}
+    return {name: [info.get("protectionLevel"), info.get("label"), info.get("description")] for name, info in perms.items()}
+
+
+def analyze_aab(path: str | Path) -> ManifestReport:
+    """Analyse an Android App Bundle: base manifest plus feature-module components."""
+    import zipfile
+
+    from apkscope.analysis.aab import BASE_MANIFEST, modules, read_xml
+
+    try:
+        zf = zipfile.ZipFile(path)
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise ManifestError(f"could not open the bundle: {exc}") from exc
+    with zf:
+        root = read_xml(zf, BASE_MANIFEST)
+        if root is None or root.tag != "manifest":
+            raise ManifestError("not a valid App Bundle (base/manifest/AndroidManifest.xml unreadable)")
+        app = root.find("application")
+        if app is None:
+            app = etree.SubElement(root, "application")
+        # Install-time feature modules add their own components to the merged manifest.
+        for module in modules(zf):
+            if module == "base":
+                continue
+            feature = read_xml(zf, f"{module}/manifest/AndroidManifest.xml")
+            feature_app = feature.find("application") if feature is not None else None
+            if feature_app is not None:
+                for el in feature_app:
+                    if isinstance(el.tag, str) and el.tag in COMPONENT_TAGS:
+                        app.append(el)
+
+        nsc = None
+        ref = _a(app, "networkSecurityConfig")
+        candidates = []
+        if ref and ref.startswith("@xml/"):
+            candidates.append(f"base/res/xml/{ref[5:]}.xml")
+        candidates.append("base/res/xml/network_security_config.xml")
+        for name in candidates:
+            el = read_xml(zf, name)
+            if el is not None:
+                nsc = parse_network_security_config(el, source=name)
+                break
+        if nsc is None and ref:
+            nsc = NetworkSecurityConfig(parse_error=f"could not resolve {ref} in the bundle")
+
+        uses_sdk = root.find("uses-sdk")
+        target = _int(_a(uses_sdk, "targetSdkVersion")) if uses_sdk is not None else None
+        label = _a(app, "label")
+        return analyze_manifest_xml(
+            root,
+            nsc=nsc,
+            permission_details=_aab_permission_details(target),
+            app_label=label if label and not label.startswith("@") else None,
+        )
+
+
 def analyze_apk(path: str | Path) -> ManifestReport:
-    """Open an APK with androguard and analyse its manifest."""
+    """Analyse the manifest of an APK (androguard) or an App Bundle (.aab)."""
+    from apkscope.analysis.aab import is_aab
+
+    if is_aab(path):
+        return analyze_aab(path)
     _quiet_androguard()
     from androguard.core.apk import APK
 

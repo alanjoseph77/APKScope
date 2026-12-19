@@ -10,11 +10,13 @@ Three places can hold API details:
 
 from __future__ import annotations
 
+import re
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from apkscope.analysis.aab import is_asset_path
 from apkscope.extraction.hermes import hermes_strings as _hermes_strings
 from apkscope.extraction.hermes import is_hermes
 
@@ -35,6 +37,9 @@ DEFAULT_SKIP_PACKAGES = (
 
 RESOURCE_SUFFIXES = (".xml", ".json", ".properties", ".txt", ".yaml", ".yml", ".conf", ".cfg", ".plist")
 RESOURCE_SKIP_DIRS = ("res/drawable", "res/mipmap", "res/anim", "res/animator", "res/font", "res/color", "res/layout", "res/menu", "res/navigation")
+
+_MODULE_PREFIX = re.compile(r"^[^/]+/(?=res/|manifest/)")
+
 
 @dataclass(frozen=True)
 class SourceText:
@@ -67,9 +72,11 @@ def iter_resources(resources_dir: Path) -> Iterator[SourceText]:
         if not path.is_file() or not path.name.endswith(RESOURCE_SUFFIXES):
             continue
         rel = path.relative_to(resources_dir).as_posix()
-        if rel.startswith(RESOURCE_SKIP_DIRS) or rel == "AndroidManifest.xml":
+        # App Bundles put each module's files under <module>/ (base/res/..., base/manifest/...).
+        check = _MODULE_PREFIX.sub("", rel)
+        if check.startswith(RESOURCE_SKIP_DIRS) or check in ("AndroidManifest.xml", "manifest/AndroidManifest.xml"):
             continue
-        if rel.startswith("res/values") and not rel.endswith("strings.xml"):
+        if check.startswith("res/values") and not check.endswith("strings.xml"):
             continue
         text = _read(path)
         if text is not None:
@@ -91,7 +98,7 @@ def iter_js_bundles(apk_path: Path) -> Iterator[SourceText]:
     with zf:
         for info in zf.infolist():
             name = info.filename
-            if info.is_dir() or not name.startswith("assets/"):
+            if info.is_dir() or not is_asset_path(name):
                 continue
             if not name.endswith((".bundle", ".jsbundle", ".js")) or info.file_size > MAX_BUNDLE_BYTES:
                 continue

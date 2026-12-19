@@ -5,3 +5,11 @@ npm package (Hermes bytecode version 96):
 
 It guards the string-table parser against the real file layout. Tests that need
 secret-shaped values build synthetic Hermes files at runtime instead.
+
+`multiplayer.hbc` is `multiplayer.js` compiled the same way with `-O`. Its fetch and
+WebSocket URLs are built with template literals (`${API_BASE}/rooms/${id}/join`), which
+Hermes stores as separate string pieces ("/rooms/", "/join").
+
+`multiplayer-v98.hbc` is the same source compiled with the Hermes V1 `hermesc` from the
+`hermes-compiler@250829098.0.19` npm package (bytecode version 98, used by newer
+React Native / Expo builds). Its function headers are 12 bytes instead of 16.

@@ -6,10 +6,10 @@ the exact strings, including UTF-16 ones and strings longer than 255 bytes, inst
 guessing with a printable-bytes scan.
 
 Layout (hermes/include/hermes/BCGen/HBC/BytecodeFileFormat.h), stable since bytecode
-version ~70 and unchanged through the versions React Native ships today:
+version ~70; Hermes V1 (bytecode 97+) only shrank the function headers:
 
     BytecodeFileHeader          128 bytes; the fields used here are at fixed offsets
-    function headers            functionCount * 16
+    function headers            functionCount * 16 (12 from bytecode 97, Hermes V1)
     string kinds                stringKindCount * 4
     identifier hashes           identifierCount * 4
     small string table          stringCount * 4   (isUTF16:1, offset:23, length:8)
@@ -73,11 +73,31 @@ def read_header(data: bytes) -> HermesHeader:
     return header
 
 
+def _function_header_sizes(version: int) -> tuple[int, ...]:
+    # Hermes "static_h" / Hermes V1 (bytecode 97+, used by newer React Native / Expo builds) packs
+    # each small function header into 12 bytes; older versions use 16.
+    return (12, 16) if version >= 97 else (16, 12)
+
+
 def read_strings(data: bytes) -> list[str]:
-    """Every string in the table, in table order. Raises HermesFormatError on bad input."""
+    """Every string in the table, in table order. Raises HermesFormatError on bad input.
+
+    Each layout candidate is checked end to end (every entry must fit in the storage), so
+    a wrong guess fails instead of returning shifted or glued strings.
+    """
     h = read_header(data)
+    errors = []
+    for size in _function_header_sizes(h.version):
+        try:
+            return _read_strings(data, h, size)
+        except (HermesFormatError, struct.error) as exc:
+            errors.append(f"{size}-byte function headers: {exc}")
+    raise HermesFormatError(f"bytecode version {h.version}: " + "; ".join(errors))
+
+
+def _read_strings(data: bytes, h: HermesHeader, function_header_size: int) -> list[str]:
     pos = HEADER_SIZE
-    pos = _align(pos + h.function_count * FUNCTION_HEADER_SIZE)
+    pos = _align(pos + h.function_count * function_header_size)
     pos = _align(pos + h.string_kind_count * 4)
     pos = _align(pos + h.identifier_count * 4)
     small_at = pos
@@ -88,6 +108,7 @@ def read_strings(data: bytes) -> list[str]:
     storage_end = storage_at + h.string_storage_size
     if storage_end > len(data) or (h.file_length and storage_end > h.file_length):
         raise HermesFormatError("string storage runs past the end of the file")
+    _check_string_kinds(data, h, HEADER_SIZE + _align(h.function_count * function_header_size))
 
     storage = data[storage_at:storage_end]
     out: list[str] = []
@@ -106,6 +127,19 @@ def read_strings(data: bytes) -> list[str]:
         raw = storage[offset : offset + size]
         out.append(raw.decode("utf-16-le", errors="replace") if is_utf16 else raw.decode("latin-1"))
     return out
+
+
+def _check_string_kinds(data: bytes, h: HermesHeader, at: int) -> None:
+    """The string-kind run lengths must add up to the string count: a cheap check that
+    the section offsets are right."""
+    if not h.string_kind_count:
+        return
+    total = 0
+    for i in range(h.string_kind_count):
+        (entry,) = struct.unpack_from("<I", data, at + 4 * i)
+        total += entry & 0x7FFFFFFF
+    if total != h.string_count:
+        raise HermesFormatError("string kinds do not add up to the string count")
 
 
 def printable_strings(data: bytes) -> list[str]:

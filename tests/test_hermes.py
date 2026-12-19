@@ -39,9 +39,9 @@ def build_hbc(strings: list[str], *, version: int = 96, functions: int = 2, iden
         else:
             small.append(int(utf16) | (offset << 1) | (length << 24))
 
-    body = bytearray(b"\x00" * (functions * 16))
+    body = bytearray(b"\x00" * (functions * (12 if version >= 97 else 16)))
     align(body)
-    body += struct.pack("<I", 0)  # one string-kind entry
+    body += struct.pack("<I", len(strings))  # one string-kind run covering every string
     align(body)
     body += b"\x00" * (identifiers * 4)
     align(body)

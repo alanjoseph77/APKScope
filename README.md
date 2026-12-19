@@ -63,6 +63,16 @@ Settings come from `APKSCOPE_*` environment variables (or a `.env` file):
 | `APKSCOPE_JADX_EXTRA_ARGS` | `[]` | JSON list, e.g. `'["--deobf"]'` |
 | `APKSCOPE_MAX_UPLOAD_MB` | `300` | Upload size limit |
 | `APKSCOPE_FRONTEND_DIR` | `frontend/dist` | Built dashboard served at `/` |
+| `APKSCOPE_MAX_SOURCE_FILE_MB` | `2` | Decompiled Java files and resources above this are skipped (and counted) |
+| `APKSCOPE_MAX_BUNDLE_MB` | `64` | JS / Hermes bundles above this are skipped |
+| `APKSCOPE_EXTRACTION_TIMEOUT_SECONDS` | `1800` | Stop extraction after this long and keep partial results (`0` = no limit) |
+| `APKSCOPE_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO` or `WARNING` for the `apkscope` log lines |
+
+While a scan runs, the dashboard shows the current stage and a progress bar
+(files done out of total during extraction), and the server log prints each stage,
+a line every 500 files, and a warning for any file that takes more than 5 seconds.
+A scan always ends in `done` or `failed`: if the server is stopped mid-scan, the scan
+is marked failed ("Interrupted…") on the next start, so you can click Re-run.
 
 ### Windows
 

@@ -1,18 +1,45 @@
 name: Release
 
-# Push a tag like v0.2.0 to publish:
-#   - a wheel with the dashboard built in, attached to a GitHub release
-#   - a Docker image at ghcr.io/<owner>/apkscope:<version> and :latest
+# Bump `version` in pyproject.toml (and apkscope/__init__.py) and push to main. If there is
+# no release vX.Y.Z yet, this publishes:
+#   - a GitHub release vX.Y.Z with a wheel that has the dashboard built in
+#   - a Docker image at ghcr.io/<owner>/apkscope:X.Y.Z and :latest
+# It can also be started by hand from the Actions tab.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: ["pyproject.toml", ".github/workflows/release.yml"]
+  workflow_dispatch:
 
 permissions:
   contents: write
   packages: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          init=$(python3 -c "import re;print(re.search(r'__version__ = \"(.+)\"', open('apkscope/__init__.py').read()).group(1))")
+          test "$version" = "$init" || { echo "pyproject.toml says $version but apkscope/__init__.py says $init"; exit 1; }
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "new=false" >> "$GITHUB_OUTPUT"; echo "Release v$version already exists; nothing to do."
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
   wheel:
+    needs: version
+    if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,10 +49,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Check the tag matches the package version
-        run: |
-          version=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
       - run: pip install build
       - run: python scripts/build_release.py
       - name: Smoke test the wheel
@@ -37,9 +60,11 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "APKScope $GITHUB_REF_NAME" --generate-notes
+          TAG: ${{ needs.version.outputs.tag }}
+        run: gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "APKScope $TAG" --generate-notes
 
   docker:
+    needs: [version, wheel]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,5 +83,5 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ${{ steps.meta.outputs.image }}:${{ github.ref_name }}
+            ${{ steps.meta.outputs.image }}:${{ needs.version.outputs.tag }}
             ${{ steps.meta.outputs.image }}:latest

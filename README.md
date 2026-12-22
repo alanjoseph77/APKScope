@@ -116,8 +116,8 @@ cd frontend && npm ci && npm run build && cd ..
 # or run the dev server with hot reload: npm run dev (proxies /api to :8000)
 ```
 
-To publish a release, bump `version` in `pyproject.toml` and `apkscope/__init__.py`,
-then push a tag `vX.Y.Z`. GitHub Actions builds the wheel with the dashboard inside,
+To publish a release, bump `version` in `pyproject.toml` and `apkscope/__init__.py`
+and push to `main`. GitHub Actions creates the `vX.Y.Z` release, builds the wheel with the dashboard inside,
 attaches it to a GitHub release, and pushes the Docker image to
 `ghcr.io/alanjoseph77/apkscope`. `python scripts/build_release.py` builds the same wheel
 locally.

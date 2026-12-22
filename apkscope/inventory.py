@@ -309,3 +309,47 @@ def build_hosts(endpoints: list[EndpointOut], bases: list[BaseUrl]) -> list[Host
     # The app's own hosts first, then docs and library hosts.
     hosts.sort(key=lambda x: (x.third_party, -x.endpoint_count, x.host))
     return hosts
+
+
+# --- Presentation helpers: what kind of URL this is, and how sure we are --------------
+
+_ASSET_EXT = re.compile(
+    r"\.(png|jpe?g|gif|webp|svg|ico|bmp|avif|mp3|wav|ogg|m4a|aac|mp4|webm|mov|ttf|otf|woff2?|"
+    r"css|map|pdf|zip|apk|glb|gltf|obj|lottie)$",
+    re.IGNORECASE,
+)
+_ASSET_DIR = re.compile(r"(^|/)(img|images?|assets?|static|media|sounds?|audio|fonts?|icons?|~assets)(/|$)", re.IGNORECASE)
+_STRING_ONLY_SOURCES = {"url-literal", "constant", "config"}
+
+
+def endpoint_category(ep: EndpointOut) -> str:
+    """api: the app's backend. asset: images, sounds, fonts and other static files.
+    route: an app screen / deep link. own_repo: the developer's own files on code hosting.
+    docs: library documentation and third-party links. other: anything else."""
+    if ep.app_route:
+        return "route"
+    if ep.app_owned:
+        return "own_repo"
+    if _ASSET_EXT.search(ep.path) or (not ep.likely_api and _ASSET_DIR.search(ep.path)):
+        return "asset"
+    if ep.likely_api:
+        return "api"
+    if is_third_party(ep.host):
+        return "docs"
+    return "other"
+
+
+def endpoint_confidence(ep: EndpointOut) -> str:
+    """high: the full URL is written in the app, or found in a call site with a known method.
+    medium: a call site with a single base URL candidate, or a full URL with an unknown method.
+    low: the base URL had to be guessed among several, or it is only a bare string."""
+    from_code = any(s not in _STRING_ONLY_SOURCES for s in ep.sources)
+    if ep.base_url_inferred:
+        if len(ep.base_url_candidates) > 1:
+            return "low"
+        return "medium" if from_code and ep.method != "UNKNOWN" else "low"
+    if ep.method != "UNKNOWN" and from_code:
+        return "high"
+    if from_code or API_PATH.search(ep.path):
+        return "medium"
+    return "low"

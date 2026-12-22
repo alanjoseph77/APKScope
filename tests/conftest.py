@@ -101,3 +101,22 @@ def code_tree(tmp_path):
         zf.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00")
         zf.writestr("assets/index.android.bundle", render("index.android.bundle"))
     return {"sources": out / "sources", "resources": out / "resources", "apk": apk}
+
+
+@pytest.fixture(autouse=True)
+def no_network_verification(monkeypatch):
+    """Ownership checks never touch DNS or HTTP in tests; nothing verifies by default."""
+    monkeypatch.setattr("apkscope.checks.verify.default_txt_lookup", lambda name: [])
+    monkeypatch.setattr("apkscope.checks.verify.default_http_get", lambda url: (404, ""))
+
+
+@pytest.fixture
+def owned_hosts(monkeypatch):
+    """Make every host pass the ownership check, as if its DNS TXT record were in place."""
+    from apkscope.checks import verify
+
+    def lookup(name):
+        host = name.removeprefix("_apkscope.")
+        return [verify.TXT_PREFIX + verify.token_for(host)]
+
+    monkeypatch.setattr("apkscope.checks.verify.default_txt_lookup", lookup)

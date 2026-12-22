@@ -133,7 +133,7 @@ def test_inventory_endpoints(code_client, code_tree):
     assert code_client.delete(f"/api/scans/{scan_id}").status_code == 204
 
 
-def test_active_checks_flow(code_client, code_tree, monkeypatch):
+def test_active_checks_flow(code_client, code_tree, monkeypatch, owned_hosts):
     import functools
 
     import httpx

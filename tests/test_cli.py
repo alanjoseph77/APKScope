@@ -44,7 +44,7 @@ def test_scan_rejects_non_apk(tmp_path, isolated_settings):
     assert r.exit_code == 2
 
 
-def test_check_requires_confirmed_host(tmp_path, isolated_settings, monkeypatch, code_tree):
+def test_check_requires_confirmed_host(tmp_path, isolated_settings, monkeypatch, code_tree, owned_hosts):
     from apkscope.schemas import DecompileResult
 
     monkeypatch.setattr("apkscope.pipeline.analyze_apk", lambda _p: analyze_manifest_xml(manifest("<application/>")))

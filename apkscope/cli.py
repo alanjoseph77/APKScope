@@ -412,19 +412,61 @@ def serve(
 @app.command()
 def doctor() -> None:
     """Check that jadx, Java and the data directory are usable."""
-    import shutil
-
     from apkscope.analysis.decompiler import jadx_version
+    from apkscope.tooling import MIN_JAVA, find_java
 
     s = get_settings()
     s.ensure_dirs()
     jadx = s.resolved_jadx()
-    console.print(f"APKScope {__version__}")
+    java, java_major = find_java(s)
+    java_ok = bool(java_major and java_major >= MIN_JAVA)
+    console.print(f"APKScope  {__version__}")
     console.print(f"Data dir: {s.data_dir.resolve()}")
+    console.print(f"Dashboard:{' ' + str(s.frontend_dir) if (s.frontend_dir / 'index.html').is_file() else ' [yellow]not built (API only)[/yellow]'}")
     console.print(f"jadx:     {jadx or '[red]not found[/red]'} {jadx_version(s) or ''}")
-    console.print(f"java:     {shutil.which('java') or '[red]not found[/red]'}")
-    if not jadx:
+    console.print(
+        f"java:     {java or '[red]not found[/red]'}"
+        + (f" (Java {java_major})" if java_major else "")
+        + ("" if java_ok or not java else f" [red]needs Java {MIN_JAVA}+[/red]")
+    )
+    if not jadx or not java_ok:
+        console.print("Run [bold]apkscope setup[/bold] to install what is missing.")
         raise typer.Exit(1)
+
+
+@app.command()
+def setup(
+    force: bool = typer.Option(False, "--force", help="Reinstall even if already present"),
+) -> None:
+    """Download jadx (and a Java runtime if none is installed) into the data directory."""
+    from apkscope import tooling
+
+    s = get_settings()
+    s.ensure_dirs()
+    console.print(f"Tools go in {tooling.tools_dir(s)}")
+    java, major = tooling.find_java(s)
+    if force or not major or major < tooling.MIN_JAVA:
+        console.print(f"Downloading a Java {tooling.JAVA_FEATURE_VERSION} runtime (Eclipse Temurin)...")
+        try:
+            home = tooling.install_java(s)
+        except Exception as exc:  # network, unsupported platform
+            console.print(f"[red]Could not install Java:[/red] {exc}")
+            console.print("Install Java 11 or newer yourself (https://adoptium.net) and run setup again.")
+            raise typer.Exit(1) from exc
+        console.print(f"Java ready: {home}")
+    else:
+        console.print(f"Java {major} found: {java}")
+    if force or not s.resolved_jadx():
+        console.print(f"Downloading jadx {tooling.JADX_VERSION}...")
+        try:
+            exe = tooling.install_jadx(s)
+        except Exception as exc:
+            console.print(f"[red]Could not install jadx:[/red] {exc}")
+            raise typer.Exit(1) from exc
+        console.print(f"jadx ready: {exe}")
+    else:
+        console.print(f"jadx found: {s.resolved_jadx()}")
+    console.print("[green]Setup complete.[/green] Start the dashboard with [bold]apkscope serve[/bold].")
 
 
 def _version(value: bool) -> None:

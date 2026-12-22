@@ -15,6 +15,7 @@ from pathlib import Path
 from apkscope.analysis.aab import is_asset_path
 from apkscope.config import Settings, get_settings
 from apkscope.schemas import DecompileResult, JsBundle
+from apkscope.tooling import jadx_env
 
 from apkscope.extraction.hermes import HERMES_MAGIC
 JS_BUNDLE_HINTS = ("index.android.bundle", ".bundle", ".jsbundle")
@@ -31,7 +32,7 @@ def jadx_version(settings: Settings | None = None) -> str | None:
     if not exe:
         return None
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60)
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60, env=jadx_env(settings))
     except (OSError, subprocess.TimeoutExpired):
         return None
     lines = [ln.strip() for ln in (out.stdout or "").splitlines() if ln.strip()]
@@ -96,7 +97,7 @@ def decompile(
     started = time.monotonic()
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=settings.jadx_timeout_seconds
+            cmd, capture_output=True, text=True, timeout=settings.jadx_timeout_seconds, env=jadx_env(settings)
         )
         log = (proc.stdout or "") + (proc.stderr or "")
         returncode = proc.returncode

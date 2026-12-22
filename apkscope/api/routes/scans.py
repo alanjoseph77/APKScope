@@ -8,8 +8,9 @@ from apkscope.api.deps import engine_dep
 from apkscope.db import session_scope
 from apkscope.models import Scan
 from apkscope.pipeline import create_scan, delete_scan, get_scan_detail, run_scan
-from apkscope.schemas import ManifestReport, ScanDetail, ScanSummary
+from apkscope.schemas import ManifestReport, ScanComparison, ScanDetail, ScanSummary
 from apkscope.storage import UploadError
+from apkscope.triage import compare, summarize
 
 router = APIRouter(prefix="/api/scans", tags=["scans"])
 
@@ -32,7 +33,19 @@ def upload_apk(
 @router.get("", response_model=list[ScanSummary])
 def list_scans(engine: Engine = Depends(engine_dep)) -> list[ScanSummary]:
     with session_scope(engine) as s:
-        return [x.summary() for x in s.scalars(select(Scan).order_by(Scan.id.desc()))]
+        return [summarize(s, x) for x in s.scalars(select(Scan).order_by(Scan.id.desc()))]
+
+
+@router.get("/{scan_id}/compare/{other_id}", response_model=ScanComparison)
+def compare_scans(scan_id: int, other_id: int, engine: Engine = Depends(engine_dep)) -> ScanComparison:
+    """What changed from scan `other_id` (older) to scan `scan_id` (newer)."""
+    with session_scope(engine) as s:
+        head, base = s.get(Scan, scan_id), s.get(Scan, other_id)
+        if head is None or base is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "scan not found")
+        if head.status != "done" or base.status != "done":
+            raise HTTPException(status.HTTP_409_CONFLICT, "both scans must be finished")
+        return compare(s, base, head)
 
 
 @router.get("/{scan_id}", response_model=ScanDetail)

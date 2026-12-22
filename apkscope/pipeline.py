@@ -257,7 +257,12 @@ def get_scan_detail(scan_id: int, *, engine: Engine | None = None) -> ScanDetail
         scan = s.get(Scan, scan_id)
         if scan is None:
             raise LookupError(f"scan {scan_id} not found")
-        return scan.detail()
+        from apkscope.triage import summarize
+
+        summary = summarize(s, scan)
+        return scan.detail().model_copy(
+            update={k: getattr(summary, k) for k in ("version_name", "app_label", "severity_counts", "risk_score", "endpoint_count")}
+        )
 
 
 def delete_scan(scan_id: int, *, engine: Engine | None = None, settings: Settings | None = None) -> bool:
@@ -294,11 +299,13 @@ def get_report(scan_id: int, *, engine: Engine | None = None) -> Report:
         scan = s.get(Scan, scan_id)
         if scan is None:
             raise LookupError(f"scan {scan_id} not found")
+        from apkscope.triage import scan_findings
+
         return build_report(
-            scan.detail(),
+            get_scan_detail(scan_id, engine=engine),
             hosts=[h.to_schema() for h in scan.hosts],
             endpoints=[e.to_schema() for e in scan.endpoints],
             secrets=[x.to_schema() for x in scan.secrets],
-            findings=[f.to_schema() for f in scan.findings],
+            findings=scan_findings(s, scan),
             check_runs=[r.to_schema() for r in sorted(scan.check_runs, key=lambda r: r.id)],
         )

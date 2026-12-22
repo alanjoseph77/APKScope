@@ -153,8 +153,9 @@ def build_report(
     check_runs: list[CheckRunOut],
 ) -> Report:
     findings = sort_findings(findings)
-    sev = Counter(f.severity.value for f in findings)
-    owasp = Counter(f.owasp for f in findings if f.owasp)
+    counted = [f for f in findings if f.triage not in ("false_positive", "fixed")]
+    sev = Counter(f.severity.value for f in counted)
+    owasp = Counter(f.owasp for f in counted if f.owasp)
     return Report(
         scan=scan,
         severity_counts={s.value: sev.get(s.value, 0) for s in SEVERITY_RANK},

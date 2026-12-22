@@ -115,9 +115,13 @@ def render_pdf(report: Report) -> bytes:
     # --- findings
     story.append(PageBreak())
     story.append(Paragraph("Findings", H2))
-    if not report.findings:
+    shown = [f for f in report.findings if f.triage != "false_positive"]
+    dismissed = len(report.findings) - len(shown)
+    if dismissed:
+        story.append(_p(f"{dismissed} finding(s) marked as false positives by the reviewer are left out.", SMALL))
+    if not shown:
         story.append(_p("No findings."))
-    for i, f in enumerate(report.findings, 1):
+    for i, f in enumerate(shown, 1):
         block = [
             Paragraph(f"{i}. {escape(f.title)}", H3),
             _table(
@@ -125,10 +129,11 @@ def render_pdf(report: Report) -> bytes:
                     [_p("Severity", SMALL), _sev(f.severity.value), _p("Source", SMALL), _p(f.source.value, SMALL)],
                     [_p("Rule", SMALL), _p(f.rule_id, MONO), _p("OWASP", SMALL), _p(f"{f.owasp} {f.owasp_name}" if f.owasp else "-", SMALL)],
                     [_p("Location", SMALL), _p(f.location or "-", MONO), "", ""],
+                    [_p("Review", SMALL), _p(f.triage.replace("_", " ") + (f" - {f.triage_note}" if f.triage_note else ""), SMALL), "", ""],
                 ],
                 [22 * mm, width / 2 - 22 * mm, 18 * mm, width / 2 - 18 * mm],
                 header=False,
-                extra=[("SPAN", (1, 2), (3, 2))],
+                extra=[("SPAN", (1, 2), (3, 2)), ("SPAN", (1, 3), (3, 3))],
             ),
             Spacer(1, 3),
             _p(f.description),

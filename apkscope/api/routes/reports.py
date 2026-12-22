@@ -10,7 +10,8 @@ from apkscope.models import Finding, Scan
 from apkscope.pipeline import get_report
 from apkscope.reporting import Report, sort_findings
 from apkscope.reporting.pdf import render_pdf
-from apkscope.schemas import FindingOut, FindingSource, Severity
+from apkscope.schemas import FindingOut, FindingSource, Severity, TriageRequest
+from apkscope.triage import apply_triage, set_triage, triage_map
 
 router = APIRouter(prefix="/api/scans/{scan_id}", tags=["findings & reports"])
 
@@ -33,7 +34,24 @@ def list_findings(
             stmt = stmt.where(Finding.severity == severity.value)
         if owasp:
             stmt = stmt.where(Finding.owasp == owasp)
-        return sort_findings([f.to_schema() for f in s.scalars(stmt)])
+        scan = s.get(Scan, scan_id)
+        return sort_findings(apply_triage([f.to_schema() for f in s.scalars(stmt)], triage_map(s, scan.package)))
+
+
+@router.put("/findings/{key}/triage", response_model=FindingOut)
+def triage_finding(scan_id: int, key: str, body: TriageRequest, engine: Engine = Depends(engine_dep)) -> FindingOut:
+    """Mark a finding confirmed, accepted, false positive, fixed or open again. The verdict
+    is remembered for this app (by package name) across re-runs and new versions."""
+    with session_scope(engine) as s:
+        scan = s.get(Scan, scan_id)
+        if scan is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"scan {scan_id} not found")
+        try:
+            return set_triage(s, scan, key, body.status, body.note)
+        except LookupError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
 
 def _report(scan_id: int, engine: Engine) -> Report:

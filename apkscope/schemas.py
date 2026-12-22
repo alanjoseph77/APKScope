@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 
 class Severity(str, Enum):
@@ -220,6 +220,13 @@ class SecretFinding(BaseModel):
     entropy: float
     location: SourceLocation
 
+    @computed_field(description="high for a provider-specific key format, medium or low for a generic key = value match by randomness")  # type: ignore[prop-decorator]
+    @property
+    def confidence(self) -> str:
+        if self.rule != "generic_secret":
+            return "high"
+        return "medium" if self.entropy >= 4.0 else "low"
+
 
 class ExtractionResult(BaseModel):
     files_scanned: int = 0
@@ -271,6 +278,20 @@ class EndpointOut(BaseModel):
     def url(self) -> str:
         return f"{self.scheme}://{self.host}{self.path}"
 
+    @computed_field(description="api, asset, route, own_repo, docs or other")  # type: ignore[prop-decorator]
+    @property
+    def category(self) -> str:
+        from apkscope.inventory import endpoint_category
+
+        return endpoint_category(self)
+
+    @computed_field(description="high, medium or low: how sure APKScope is about the full URL and method")  # type: ignore[prop-decorator]
+    @property
+    def confidence(self) -> str:
+        from apkscope.inventory import endpoint_confidence
+
+        return endpoint_confidence(self)
+
 
 class HostOut(BaseModel):
     id: int | None = None
@@ -307,6 +328,43 @@ class FindingOut(BaseModel):
     evidence: dict = Field(default_factory=dict)
     recommendation: str | None = None
     check_run_id: int | None = None
+    triage: str = Field("open", description="open, confirmed, accepted (risk accepted), false_positive or fixed")
+    triage_note: str | None = None
+
+    @computed_field(description="Stable id for this finding across re-runs and app versions")  # type: ignore[prop-decorator]
+    @property
+    def key(self) -> str:
+        import hashlib
+
+        raw = "|".join([self.rule_id, self.title, self.location or "", self.endpoint or ""])
+        return hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+
+TRIAGE_STATES = ("open", "confirmed", "accepted", "false_positive", "fixed")
+
+
+class TriageRequest(BaseModel):
+    status: str = Field(description="open, confirmed, accepted, false_positive or fixed")
+    note: str | None = Field(None, max_length=2000)
+
+
+class ScanComparison(BaseModel):
+    """What changed between two scans (usually two versions of the same app)."""
+
+    base_id: int
+    head_id: int
+    base_version: str | None = None
+    head_version: str | None = None
+    endpoints_added: list[str] = Field(default_factory=list)
+    endpoints_removed: list[str] = Field(default_factory=list)
+    hosts_added: list[str] = Field(default_factory=list)
+    hosts_removed: list[str] = Field(default_factory=list)
+    findings_new: list[FindingOut] = Field(default_factory=list)
+    findings_resolved: list[FindingOut] = Field(default_factory=list)
+    secrets_added: list[SecretFinding] = Field(default_factory=list)
+    secrets_removed: list[SecretFinding] = Field(default_factory=list)
+    permissions_added: list[str] = Field(default_factory=list)
+    permissions_removed: list[str] = Field(default_factory=list)
 
 
 CHECK_IDS = ("missing_auth", "bola", "rate_limit", "verbose_errors", "cors", "transport")
@@ -372,6 +430,13 @@ class ScanSummary(BaseModel):
     created_at: datetime
     finished_at: datetime | None = None
     error: str | None = None
+    version_name: str | None = None
+    app_label: str | None = None
+    severity_counts: dict[str, int] = Field(
+        default_factory=dict, description="Findings by severity, leaving out ones marked false positive or fixed"
+    )
+    risk_score: int | None = Field(None, description="0 (nothing found) to 100, from the open findings")
+    endpoint_count: int = Field(0, description="Likely API endpoints")
 
 
 class ScanProgress(BaseModel):

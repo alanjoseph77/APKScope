@@ -106,7 +106,7 @@ class Endpoint(Base):
 
     @classmethod
     def from_schema(cls, scan_id: int, ep: EndpointOut) -> Endpoint:
-        return cls(scan_id=scan_id, **ep.model_dump(mode="json", exclude={"id"}))
+        return cls(scan_id=scan_id, **ep.model_dump(mode="json", exclude={"id", "category", "confidence"}))
 
     def to_schema(self) -> EndpointOut:
         return EndpointOut(
@@ -174,7 +174,7 @@ class Secret(Base):
 
     @classmethod
     def from_schema(cls, scan_id: int, s: SecretFinding) -> Secret:
-        return cls(scan_id=scan_id, **s.model_dump(mode="json"))
+        return cls(scan_id=scan_id, **s.model_dump(mode="json", exclude={"confidence"}))
 
     def to_schema(self) -> SecretFinding:
         return SecretFinding(
@@ -210,7 +210,7 @@ class Finding(Base):
 
     @classmethod
     def from_schema(cls, scan_id: int, f: FindingOut) -> Finding:
-        return cls(scan_id=scan_id, **f.model_dump(mode="json", exclude={"id"}))
+        return cls(scan_id=scan_id, **f.model_dump(mode="json", exclude={"id", "key", "triage", "triage_note"}))
 
     def to_schema(self) -> FindingOut:
         return FindingOut(
@@ -228,6 +228,21 @@ class Finding(Base):
             recommendation=self.recommendation,
             check_run_id=self.check_run_id,
         )
+
+
+class FindingTriage(Base):
+    """A reviewer's verdict on a finding. Keyed by app package and the finding's stable key,
+    so it survives re-runs and carries over to new versions of the same app."""
+
+    __tablename__ = "finding_triage"
+    __table_args__ = (UniqueConstraint("package", "key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    package: Mapped[str] = mapped_column(String(255), index=True)
+    key: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(20))
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 class VerifiedHost(Base):

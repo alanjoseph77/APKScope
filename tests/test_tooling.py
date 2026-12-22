@@ -37,6 +37,7 @@ def _tgz(files: dict[str, str]) -> bytes:
     return buf.getvalue()
 
 
+JAVA = "java.exe" if os.name == "nt" else "java"
 JADX_ZIP = {"bin/jadx": "#!/bin/sh\necho 1.5.7\n", "bin/jadx.bat": "@echo 1.5.7\n", "lib/jadx.jar": ""}
 
 
@@ -64,7 +65,7 @@ def test_install_java_from_tarball(monkeypatch):
 
     def fake(url):
         urls.append(url)
-        return _tgz({"jdk-17.0.13+11-jre/bin/java": "#!/bin/sh\n", "jdk-17.0.13+11-jre/release": ""})
+        return _tgz({f"jdk-17.0.13+11-jre/bin/{JAVA}": "#!/bin/sh\n", "jdk-17.0.13+11-jre/release": ""})
 
     home = tooling.install_java(s, download=fake)
     assert home.name == "jdk-17.0.13+11-jre"
@@ -75,7 +76,7 @@ def test_install_java_from_tarball(monkeypatch):
 def test_jadx_env_uses_bundled_java_when_system_has_none(monkeypatch):
     s = get_settings()
     monkeypatch.setattr(tooling, "adoptium_platform", lambda: ("linux", "x64", "tar.gz"))
-    tooling.install_java(s, download=lambda url: _tgz({"jre/bin/java": "#!/bin/sh\n"}))
+    tooling.install_java(s, download=lambda url: _tgz({f"jre/bin/{JAVA}": "#!/bin/sh\n"}))
     monkeypatch.setattr(tooling, "find_java", lambda settings=None: (None, None))
     env = tooling.jadx_env(s)
     assert env and env["JAVA_HOME"].endswith("jre")

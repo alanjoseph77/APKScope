@@ -1,5 +1,7 @@
 import os
 import stat
+import sys
+import textwrap
 
 import pytest
 
@@ -10,15 +12,27 @@ from .conftest import fake_apk_bytes
 
 
 def make_fake_jadx(tmp_path, body: str):
-    """A shell script standing in for jadx: --version prints, otherwise runs body."""
-    script = tmp_path / "fake-jadx"
-    script.write_text(
-        "#!/bin/sh\n"
-        'if [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\n'
-        'while [ "$#" -gt 1 ]; do if [ "$1" = "--output-dir" ]; then OUT="$2"; fi; shift; done\n'
-        + body
+    """A stand-in for jadx that works on every OS: a tiny Python program behind a shell
+    script (or a .bat file on Windows). --version prints 9.9.9; otherwise it runs `body`
+    with OUT set to the --output-dir argument."""
+    prog = tmp_path / "fake_jadx.py"
+    prog.write_text(
+        "import os, sys, time\n"
+        "args = sys.argv[1:]\n"
+        "if args[:1] == ['--version']:\n    print('9.9.9'); sys.exit(0)\n"
+        "OUT = args[args.index('--output-dir') + 1]\n"
+        "def write(rel, text):\n"
+        "    path = os.path.join(OUT, rel); os.makedirs(os.path.dirname(path), exist_ok=True)\n"
+        "    open(path, 'w').write(text)\n"
+        + textwrap.dedent(body)
     )
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    if os.name == "nt":
+        script = tmp_path / "fake-jadx.bat"
+        script.write_text(f'@"{sys.executable}" "{prog}" %*\r\n')
+    else:
+        script = tmp_path / "fake-jadx"
+        script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{prog}" "$@"\n')
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
     return script
 
 
@@ -36,7 +50,7 @@ def test_js_bundles_detected(apk):
 
 
 def test_missing_jadx(apk, tmp_path):
-    r = decompile(apk, tmp_path / "out", Settings(jadx_path="definitely-not-jadx-xyz"))
+    r = decompile(apk, tmp_path / "out", Settings(jadx_path="definitely-not-jadx-xyz", data_dir=tmp_path / "data"))
     assert not r.ok
     assert "jadx not found" in r.message
     assert r.js_bundles  # still reported without jadx
@@ -45,10 +59,10 @@ def test_missing_jadx(apk, tmp_path):
 def test_success(apk, tmp_path):
     jadx = make_fake_jadx(
         tmp_path,
-        'mkdir -p "$OUT/sources/com/x" "$OUT/resources"\n'
-        'echo "class A {}" > "$OUT/sources/com/x/A.java"\n'
-        'echo "class B {}" > "$OUT/sources/com/x/B.java"\n'
-        "echo 'INFO  - done'\n",
+        "os.makedirs(os.path.join(OUT, 'resources'), exist_ok=True)\n"
+        "write('sources/com/x/A.java', 'class A {}')\n"
+        "write('sources/com/x/B.java', 'class B {}')\n"
+        "print('INFO  - done')\n",
     )
     r = decompile(apk, tmp_path / "out", Settings(jadx_path=str(jadx)))
     assert r.ok and r.message is None
@@ -60,8 +74,8 @@ def test_success(apk, tmp_path):
 def test_errors_but_usable(apk, tmp_path):
     jadx = make_fake_jadx(
         tmp_path,
-        'mkdir -p "$OUT/sources"; echo "class A {}" > "$OUT/sources/A.java"\n'
-        "echo 'ERROR - finished with errors, count: 12'; exit 1\n",
+        "write('sources/A.java', 'class A {}')\n"
+        "print('ERROR - finished with errors, count: 12'); sys.exit(1)\n",
     )
     r = decompile(apk, tmp_path / "out", Settings(jadx_path=str(jadx)))
     assert r.ok
@@ -70,7 +84,7 @@ def test_errors_but_usable(apk, tmp_path):
 
 
 def test_hard_failure(apk, tmp_path):
-    jadx = make_fake_jadx(tmp_path, "echo 'boom' >&2; exit 3\n")
+    jadx = make_fake_jadx(tmp_path, "print('boom', file=sys.stderr); sys.exit(3)\n")
     r = decompile(apk, tmp_path / "out", Settings(jadx_path=str(jadx)))
     assert not r.ok
     assert "exit code 3" in r.message
@@ -78,7 +92,7 @@ def test_hard_failure(apk, tmp_path):
 
 
 def test_timeout(apk, tmp_path):
-    jadx = make_fake_jadx(tmp_path, "sleep 5\n")
+    jadx = make_fake_jadx(tmp_path, "time.sleep(5)\n")
     r = decompile(apk, tmp_path / "out", Settings(jadx_path=str(jadx), jadx_timeout_seconds=1))
     assert not r.ok
     assert "timed out" in r.message

@@ -280,6 +280,7 @@ class HostOut(BaseModel):
     non_production: bool = Field(description="Looks like dev/staging/test infrastructure")
     third_party: bool = Field(False, description="Docs, source hosting or SDK host; not the app's backend")
     app_owned: bool = Field(False, description="Code-hosting host with URLs in the app developer's own repository")
+    verification: str | None = Field(None, description="How ownership was proven: dns, http or private-network")
     confirmed: bool = False
     confirmed_at: datetime | None = None
 

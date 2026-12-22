@@ -140,6 +140,7 @@ class Host(Base):
     non_production: Mapped[bool] = mapped_column(Boolean, default=False)
     third_party: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     app_owned: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    verification: Mapped[str | None] = mapped_column(String(20), nullable=True)
     confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -152,6 +153,7 @@ class Host(Base):
             non_production=self.non_production,
             third_party=bool(self.third_party),
             app_owned=bool(self.app_owned),
+            verification=self.verification,
             confirmed=self.confirmed,
             confirmed_at=self.confirmed_at,
         )
@@ -226,6 +228,18 @@ class Finding(Base):
             recommendation=self.recommendation,
             check_run_id=self.check_run_id,
         )
+
+
+class VerifiedHost(Base):
+    """Hosts whose ownership was proven (DNS TXT or .well-known file), shared by all scans."""
+
+    __tablename__ = "verified_hosts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    host: Mapped[str] = mapped_column(String(255), unique=True)
+    method: Mapped[str] = mapped_column(String(20))
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class CheckRun(Base):

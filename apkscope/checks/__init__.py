@@ -13,6 +13,14 @@ class NotConfirmedError(PermissionError):
     pass
 
 
+class NotVerifiedError(PermissionError):
+    """The host has no proof of ownership yet. Carries the challenge to show the user."""
+
+    def __init__(self, message: str, challenge):
+        super().__init__(message)
+        self.challenge = challenge
+
+
 def run_checks(
     req: CheckRunRequest,
     endpoints_by_host: dict[str, list[EndpointOut]],

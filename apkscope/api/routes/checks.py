@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+from dataclasses import asdict
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from apkscope.api.deps import engine_dep
-from apkscope.checks import NotConfirmedError
-from apkscope.checks.service import execute_run, get_run, set_host_confirmation, start_run
+from apkscope.checks import NotConfirmedError, NotVerifiedError
+from apkscope.checks.service import execute_run, get_run, host_challenge, set_host_confirmation, start_run
+from apkscope.checks.verify import is_exempt
 from apkscope.db import session_scope
 from apkscope.models import CheckRun
 from apkscope.schemas import CheckRunOut, CheckRunRequest, HostOut
@@ -33,6 +36,21 @@ def confirm_host(scan_id: int, host_id: int, body: ConfirmRequest, engine: Engin
         return set_host_confirmation(scan_id, host_id, body.confirmed, engine=engine)
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except NotVerifiedError as exc:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            {"message": str(exc), "challenge": asdict(exc.challenge)},
+        ) from exc
+
+
+@router.get("/hosts/{host_id}/verification")
+def host_verification(scan_id: int, host_id: int, engine: Engine = Depends(engine_dep)) -> dict:
+    """How to prove ownership of this host: a DNS TXT record or a .well-known file."""
+    try:
+        c = host_challenge(scan_id, host_id, engine=engine)
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    return {**asdict(c), "exempt": is_exempt(c.host)}
 
 
 @router.post("/checks", response_model=CheckRunOut, status_code=status.HTTP_202_ACCEPTED)

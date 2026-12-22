@@ -9,24 +9,61 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
-from apkscope.checks import NotConfirmedError, run_checks
+from apkscope.checks import NotConfirmedError, NotVerifiedError, run_checks
+from apkscope.checks import verify as verification
 from apkscope.checks.http import parse_auth_header
 from apkscope.db import session_scope
-from apkscope.models import CheckRun, Finding, Host, Scan, utcnow
+from apkscope.models import CheckRun, Finding, Host, Scan, VerifiedHost, utcnow
 from apkscope.schemas import CheckRunOut, CheckRunRequest, CheckRunStatus, HostOut
 
 log = logging.getLogger(__name__)
 
 
+def ownership_proof(name: str, *, engine: Engine | None = None) -> str:
+    """Prove the user controls `name` (see checks/verify.py) and remember it for 30 days.
+    Returns the method. Raises NotVerifiedError with the challenge to show."""
+    name = name.lower()
+    with session_scope(engine) as s:
+        known = s.scalar(select(VerifiedHost).where(VerifiedHost.host == name))
+        if known is not None:
+            when = known.verified_at if known.verified_at.tzinfo else known.verified_at.replace(tzinfo=utcnow().tzinfo)
+            if utcnow() - when < verification.VERIFICATION_VALID_FOR:
+                return known.method
+    result = verification.verify(name)
+    if not result.ok:
+        raise NotVerifiedError(result.detail, verification.challenge(name))
+    with session_scope(engine) as s:
+        known = s.scalar(select(VerifiedHost).where(VerifiedHost.host == name))
+        if known is None:
+            s.add(VerifiedHost(host=name, method=result.method, detail=result.detail))
+        else:
+            known.method, known.detail, known.verified_at = result.method, result.detail, utcnow()
+    return result.method
+
+
 def set_host_confirmation(scan_id: int, host_id: int, confirmed: bool, *, engine: Engine | None = None) -> HostOut:
+    """Confirm a host for active checks. Confirming requires proof of ownership."""
     with session_scope(engine) as s:
         host = s.get(Host, host_id)
         if host is None or host.scan_id != scan_id:
             raise LookupError(f"host {host_id} not found in scan {scan_id}")
+        name = host.host
+    method = ownership_proof(name, engine=engine) if confirmed else None
+    with session_scope(engine) as s:
+        host = s.get(Host, host_id)
         host.confirmed = confirmed
         host.confirmed_at = utcnow() if confirmed else None
+        host.verification = method
         s.flush()
         return host.to_schema()
+
+
+def host_challenge(scan_id: int, host_id: int, *, engine: Engine | None = None) -> verification.Challenge:
+    with session_scope(engine) as s:
+        host = s.get(Host, host_id)
+        if host is None or host.scan_id != scan_id:
+            raise LookupError(f"host {host_id} not found in scan {scan_id}")
+        return verification.challenge(host.host)
 
 
 def find_host(scan_id: int, name: str, *, engine: Engine | None = None) -> HostOut:

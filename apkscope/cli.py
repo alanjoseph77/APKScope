@@ -273,13 +273,52 @@ def confirm(
     if not revoke and not authorised:
         console.print("[red]Pass --i-am-authorised to confirm you own this host or are authorised to test it.[/red]")
         raise typer.Exit(2)
+    from apkscope.checks import NotVerifiedError
+
     try:
         h = find_host(scan_id, host)
         h = set_host_confirmation(scan_id, h.id, not revoke)
     except LookupError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
-    console.print(f"{h.host}: {'confirmed' if h.confirmed else 'not confirmed'}")
+    except NotVerifiedError as exc:
+        _print_challenge(exc.challenge)
+        raise typer.Exit(3) from exc
+    how = f" (ownership proven by {h.verification})" if h.verification else ""
+    console.print(f"{h.host}: {'confirmed' if h.confirmed else 'not confirmed'}{how}")
+
+
+def _print_challenge(c) -> None:
+    console.print(f"[yellow]Prove that you control {c.host} before APKScope sends it any request.[/yellow]")
+    console.print("Do one of these, then run the confirm command again:\n")
+    console.print(f"  1. DNS: add a TXT record on [bold]{c.dns_names[0]}[/bold] with the value")
+    console.print(f"     [bold]{c.dns_value}[/bold]")
+    console.print("     (a record on a parent domain, e.g. _apkscope.<your-domain>, covers its subdomains)")
+    console.print(f"  2. HTTP: serve this text at [bold]{c.file_url}[/bold]")
+    console.print(f"     [bold]{c.file_content}[/bold]")
+
+
+@app.command()
+def verify(
+    scan_id: int = typer.Argument(...),
+    host: str = typer.Argument(..., help="Host name as listed by `apkscope hosts`"),
+) -> None:
+    """Show how to prove ownership of a host (needed before active checks)."""
+    from apkscope.checks.service import find_host, host_challenge
+    from apkscope.checks.verify import is_exempt
+    from apkscope.db import init_db
+
+    init_db()
+    try:
+        h = find_host(scan_id, host)
+        c = host_challenge(scan_id, h.id)
+    except LookupError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    if is_exempt(c.host):
+        console.print(f"{c.host} is a private or loopback address: no proof needed.")
+        return
+    _print_challenge(c)
 
 
 @app.command()

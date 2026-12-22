@@ -136,3 +136,8 @@ pre.evidence, pre.log, .occurrence pre { background: var(--bg); border: 1px soli
 @media (prefers-reduced-motion: reduce) {
   .progress-track.indeterminate .progress-fill { animation: none; left: 0; width: 100%; opacity: 0.4; }
 }
+
+/* Host ownership proof */
+.verify ol { padding-left: 18px; }
+.verify li { margin-bottom: 10px; }
+pre.copy { margin: 4px 0; padding: 6px 8px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; user-select: all; white-space: pre-wrap; word-break: break-all; }

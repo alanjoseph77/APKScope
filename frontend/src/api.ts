@@ -54,7 +54,7 @@ export interface Endpoint {
 }
 export interface Host {
   id: number; host: string; schemes: string[]; endpoint_count: number; non_production: boolean; third_party: boolean; app_owned: boolean;
-  confirmed: boolean; confirmed_at: string | null;
+  confirmed: boolean; confirmed_at: string | null; verification: string | null;
 }
 export interface Finding {
   id: number; source: "static" | "active"; rule_id: string; severity: Severity; title: string; description: string;
@@ -78,19 +78,29 @@ export const CHECKS: { id: string; label: string; owasp: string }[] = [
   { id: "rate_limit", label: "Rate limiting", owasp: "API4" },
 ];
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, public status = 0, public body: unknown = null) {
+    super(message);
+  }
+}
+
+export interface Challenge {
+  host: string; token: string; dns_names: string[]; dns_value: string; file_url: string; file_content: string; exempt?: boolean;
+}
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
+    let parsed: unknown = null;
     try {
       const body = await res.json();
-      if (body?.detail) detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      parsed = body?.detail ?? null;
+      if (body?.detail) detail = typeof body.detail === "string" ? body.detail : body.detail.message ?? JSON.stringify(body.detail);
     } catch {
       /* not JSON */
     }
-    throw new ApiError(detail);
+    throw new ApiError(detail, res.status, parsed);
   }
   return res.status === 204 ? (undefined as T) : res.json();
 }
@@ -114,6 +124,7 @@ export const api = {
   remove: (id: number) => req<void>(`/api/scans/${id}`, { method: "DELETE" }),
   endpoints: (id: number) => req<Endpoint[]>(`/api/scans/${id}/endpoints`),
   hosts: (id: number) => req<Host[]>(`/api/scans/${id}/hosts`),
+  verification: (id: number, hostId: number) => req<Challenge>(`/api/scans/${id}/hosts/${hostId}/verification`),
   confirmHost: (id: number, hostId: number, confirmed: boolean) =>
     req<Host>(`/api/scans/${id}/hosts/${hostId}/confirm`, json({ confirmed, authorised: confirmed })),
   runChecks: (id: number, body: CheckRunRequest) => req<CheckRun>(`/api/scans/${id}/checks`, json(body)),

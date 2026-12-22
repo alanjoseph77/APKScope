@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, CHECKS, type CheckRun, type Host } from "../api";
+import { api, ApiError, CHECKS, type Challenge, type CheckRun, type Host } from "../api";
 import { Empty, ErrorBox, StatusPill, fmtDate } from "../components/ui";
 
 export default function HostsTab({ scanId, ready }: { scanId: number; ready: boolean }) {
@@ -13,6 +13,9 @@ export default function HostsTab({ scanId, ready }: { scanId: number; ready: boo
   const [delayMs, setDelayMs] = useState(100);
   const [confirming, setConfirming] = useState<Host | null>(null);
   const [attest, setAttest] = useState(false);
+  const [challenge, setChallenge] = useState<Challenge | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
   const [starting, setStarting] = useState(false);
 
   const load = useCallback(() => {
@@ -35,15 +38,34 @@ export default function HostsTab({ scanId, ready }: { scanId: number; ready: boo
     return next;
   };
 
+  const openConfirm = (h: Host) => {
+    setConfirming(h);
+    setAttest(false);
+    setVerifyError(null);
+    setChallenge(null);
+    api.verification(scanId, h.id).then(setChallenge).catch(setError);
+  };
+
+  const closeConfirm = () => {
+    setConfirming(null);
+    setChallenge(null);
+    setVerifyError(null);
+  };
+
   const doConfirm = async () => {
     if (!confirming) return;
+    setVerifying(true);
+    setVerifyError(null);
     try {
       await api.confirmHost(scanId, confirming.id, true);
-      setConfirming(null);
+      closeConfirm();
       setAttest(false);
       load();
     } catch (e) {
-      setError(e);
+      if (e instanceof ApiError && e.status === 403) setVerifyError(e.message);
+      else setError(e);
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -94,8 +116,8 @@ export default function HostsTab({ scanId, ready }: { scanId: number; ready: boo
                   <td className="mono">{h.host} {h.app_owned && <span className="tag warn" title="Code hosting with URLs in a repository named like this app: probably the developer's own files">own repo</span>}{h.third_party && <span className="tag" title="Docs, source hosting or SDK host. Not the app's backend; left out of findings.">third-party</span>}{h.non_production && <span className="tag warn">non-prod</span>}</td>
                   <td>{h.endpoint_count}</td>
                   <td>{h.schemes.join(", ")}</td>
-                  <td>{h.confirmed ? <span className="good">confirmed {fmtDate(h.confirmed_at)}</span> : <span className="muted">not confirmed</span>}</td>
-                  <td>{h.confirmed ? <button className="link" onClick={() => revoke(h)}>Revoke</button> : <button onClick={() => setConfirming(h)}>Confirm…</button>}</td>
+                  <td>{h.confirmed ? <span className="good" title={h.verification ? `Ownership proven by ${h.verification}` : undefined}>confirmed {fmtDate(h.confirmed_at)}</span> : <span className="muted">not confirmed</span>}</td>
+                  <td>{h.confirmed ? <button className="link" onClick={() => revoke(h)}>Revoke</button> : <button onClick={() => openConfirm(h)}>Confirm…</button>}</td>
                 </tr>
               ))}
             </tbody>
@@ -104,17 +126,35 @@ export default function HostsTab({ scanId, ready }: { scanId: number; ready: boo
       </section>
 
       {confirming && (
-        <div className="modal-backdrop" onClick={() => setConfirming(null)}>
+        <div className="modal-backdrop" onClick={closeConfirm}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>Confirm {confirming.host}</h3>
             <p>Confirming allows APKScope to send live requests to this host when you press Run.</p>
+            {challenge && !challenge.exempt && (
+              <div className="verify">
+                <p className="small">First prove that you control this host. Do one of these, then press Verify:</p>
+                <ol className="small">
+                  <li>
+                    DNS: add a TXT record on <code>{challenge.dns_names[0]}</code> with the value
+                    <pre className="copy">{challenge.dns_value}</pre>
+                    <span className="muted">A record on a parent domain (<code>_apkscope.your-domain</code>) covers its subdomains. DNS changes can take a few minutes.</span>
+                  </li>
+                  <li>
+                    HTTP: serve this text at <code>{challenge.file_url}</code>
+                    <pre className="copy">{challenge.file_content}</pre>
+                  </li>
+                </ol>
+              </div>
+            )}
+            {challenge?.exempt && <p className="small muted">This is a private or loopback address, so no proof is needed.</p>}
+            {verifyError && <div className="error small">{verifyError}</div>}
             <label className="check">
               <input type="checkbox" checked={attest} onChange={(e) => setAttest(e.target.checked)} />
               I own {confirming.host} or am explicitly authorised to security-test it.
             </label>
             <div className="actions">
-              <button className="link" onClick={() => setConfirming(null)}>Cancel</button>
-              <button disabled={!attest} onClick={doConfirm}>Confirm host</button>
+              <button className="link" onClick={closeConfirm}>Cancel</button>
+              <button disabled={!attest || verifying} onClick={doConfirm}>{verifying ? "Checking…" : challenge?.exempt ? "Confirm host" : "Verify and confirm"}</button>
             </div>
           </div>
         </div>

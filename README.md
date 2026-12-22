@@ -13,9 +13,10 @@ as a severity-ranked report in JSON or PDF, through a CLI or a React dashboard.
 > copyright laws and the app's terms of service.
 >
 > - Static analysis (features 1 to 3) never contacts the app's servers.
-> - Active checks are **off by default**. They run only against hosts you confirm (with an
->   explicit "I am authorised" statement) and only when you press **Run** or run
->   `apkscope check`.
+> - Active checks are **off by default**. They run only against hosts you confirm, after you
+>   **prove you control them** with a DNS record or a file on the server (see
+>   [Proving you own a host](#proving-you-own-a-host)), and only when you press **Run** or
+>   run `apkscope check`.
 > - Active checks send **only GET, HEAD and OPTIONS** requests, so they cannot create,
 >   change or delete data. They respect a hard request budget and a delay between requests,
 >   and never follow redirects to other hosts.
@@ -36,33 +37,102 @@ as a severity-ranked report in JSON or PDF, through a CLI or a React dashboard.
 | 5 | Report with severity, OWASP category, evidence and fix advice, exported as JSON and PDF | `reporting/` |
 | 6 | Dashboard: upload, endpoint table with filters, host confirmation and check runner, findings, report download | `frontend/` |
 
-## Setup
+## Install
 
-Requirements: Python 3.11+, Java 11+ (for jadx), Node 18+ (only to build the dashboard).
+APKScope runs on your own computer: APKs and results never leave it. You need
+**Python 3.11 or newer**; the installer fetches everything else (jadx, and a Java runtime
+if you do not have Java 11+).
+
+**macOS / Linux**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alanjoseph77/APKScope/main/install.sh | sh
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/alanjoseph77/APKScope/main/install.ps1 | iex
+```
+
+**Docker** (nothing else to install)
+
+```bash
+docker run --rm -p 8000:8000 -v apkscope-data:/data ghcr.io/alanjoseph77/apkscope
+```
+
+Then start it and open <http://127.0.0.1:8000>:
+
+```bash
+apkscope serve
+```
+
+Upload an `.apk` or `.aab`, wait for the scan, and browse endpoints, secrets and findings.
+`apkscope doctor` tells you if anything is missing; `apkscope setup` fixes it.
+
+<details>
+<summary>Other ways to install</summary>
+
+- **pipx**, from a release: `pipx install <wheel URL from the Releases page>` then
+  `apkscope setup`.
+- **pip in a virtualenv**: `pip install <wheel URL>` then `apkscope setup`.
+- **Updating**: run the install command again.
+- **Uninstalling**: delete `~/.apkscope` (`%USERPROFILE%\.apkscope` on Windows) and the
+  `apkscope` link in `~/.local/bin`.
+
+Your scans, the database and the downloaded tools live in `~/.apkscope`
+(set `APKSCOPE_DATA_DIR` to move them).
+</details>
+
+## Proving you own a host
+
+Active checks only run against hosts you have proved you control, the same way services
+like Google Search Console verify a domain. When you confirm a host, APKScope shows a
+token for it. Publish it in **one** of these ways:
+
+| Method | What to add |
+|---|---|
+| DNS | A TXT record on `_apkscope.<host>` (or on a parent domain, e.g. `_apkscope.example.com` covers `api.example.com`) with the value `apkscope-verify=<token>` |
+| File | Serve the token as plain text at `https://<host>/.well-known/apkscope-verify.txt` |
+
+Then click **Verify and confirm** (or run `apkscope confirm SCAN HOST`). A proof is
+remembered for 30 days. `localhost` and private network addresses (10.x, 192.168.x, ...)
+need no proof, so you can test a staging server on your own network. `apkscope verify SCAN HOST`
+prints the token and instructions.
+
+## Development setup
+
+Requirements: Python 3.11+, Java 11+ (for jadx), Node 18+ (to build the dashboard).
 
 ```bash
 git clone https://github.com/alanjoseph77/APKScope.git && cd APKScope
 python3.11 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-./scripts/install_jadx.sh                    # installs jadx into ./tools/jadx
-export PATH="$PWD/tools/jadx/bin:$PATH"
-apkscope doctor                              # checks jadx, java and the data dir
+apkscope setup                               # downloads jadx (and Java if missing)
+apkscope doctor
 
-# Dashboard (optional): build once, then `apkscope serve` serves it at /
+# Dashboard: build once, then `apkscope serve` serves it at /
 cd frontend && npm ci && npm run build && cd ..
+# or run the dev server with hot reload: npm run dev (proxies /api to :8000)
 ```
+
+To publish a release, bump `version` in `pyproject.toml` and `apkscope/__init__.py`,
+then push a tag `vX.Y.Z`. GitHub Actions builds the wheel with the dashboard inside,
+attaches it to a GitHub release, and pushes the Docker image to
+`ghcr.io/alanjoseph77/apkscope`. `python scripts/build_release.py` builds the same wheel
+locally.
 
 Settings come from `APKSCOPE_*` environment variables (or a `.env` file):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `APKSCOPE_DATA_DIR` | `./data` | Uploaded APKs, jadx output, SQLite DB |
-| `APKSCOPE_JADX_PATH` | `jadx` | jadx executable name or path |
+| `APKSCOPE_DATA_DIR` | `~/.apkscope` | Uploaded APKs, jadx output, tools, SQLite DB (an existing `./data` database is still used) |
+| `APKSCOPE_JADX_PATH` | `jadx` | jadx executable name or path (falls back to the copy from `apkscope setup`) |
 | `APKSCOPE_JADX_TIMEOUT_SECONDS` | `900` | Kill jadx after this long (partial output is kept) |
 | `APKSCOPE_JADX_THREADS` | `4` | jadx `--threads-count` |
 | `APKSCOPE_JADX_EXTRA_ARGS` | `[]` | JSON list, e.g. `'["--deobf"]'` |
 | `APKSCOPE_MAX_UPLOAD_MB` | `300` | Upload size limit |
-| `APKSCOPE_FRONTEND_DIR` | `frontend/dist` | Built dashboard served at `/` |
+| `APKSCOPE_FRONTEND_DIR` | bundled, else `frontend/dist` | Built dashboard served at `/` |
 | `APKSCOPE_MAX_SOURCE_FILE_MB` | `2` | Decompiled Java files and resources above this are skipped (and counted) |
 | `APKSCOPE_MAX_BUNDLE_MB` | `64` | JS / Hermes bundles above this are skipped |
 | `APKSCOPE_EXTRACTION_TIMEOUT_SECONDS` | `1800` | Stop extraction after this long and keep partial results (`0` = no limit) |
@@ -74,16 +144,11 @@ a line every 500 files, and a warning for any file that takes more than 5 second
 A scan always ends in `done` or `failed`: if the server is stopped mid-scan, the scan
 is marked failed ("Interrupted…") on the next start, so you can click Re-run.
 
-### Windows
+### Windows (development)
 
-Install [Python 3.11+](https://www.python.org/downloads/windows/) (tick "Add python.exe to
-PATH"), a Java runtime (11 or newer) and [Git](https://git-scm.com/download/win). With winget:
-
-```powershell
-winget install Python.Python.3.11 EclipseAdoptium.Temurin.17.JRE Git.Git
-```
-
-**PowerShell**
+The one-line installer above is the easy route. For a source checkout, install
+[Python 3.11+](https://www.python.org/downloads/windows/) (tick "Add python.exe to PATH")
+and [Git](https://git-scm.com/download/win), then in PowerShell:
 
 ```powershell
 git clone https://github.com/alanjoseph77/APKScope.git
@@ -91,49 +156,18 @@ cd APKScope
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1          # if blocked: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 pip install -e ".[dev]"
-
-# jadx: download, unzip into .\tools\jadx, add to PATH for this session
-$v = "1.5.7"
-Invoke-WebRequest "https://github.com/skylot/jadx/releases/download/v$v/jadx-$v.zip" -OutFile jadx.zip
-Expand-Archive jadx.zip -DestinationPath tools\jadx -Force
-Remove-Item jadx.zip
-$env:Path = "$PWD\tools\jadx\bin;$env:Path"
-# (or simply: powershell -ExecutionPolicy Bypass -File scripts\install_jadx.ps1)
-
-apkscope doctor
+apkscope setup                        # jadx (and Java if missing) go into %USERPROFILE%\.apkscope\tools
 apkscope scan C:\path\to\app.apk
 ```
 
-**Command Prompt (cmd.exe)**
-
-```bat
-git clone https://github.com/alanjoseph77/APKScope.git
-cd APKScope
-py -3.11 -m venv .venv
-.venv\Scripts\activate.bat
-pip install -e ".[dev]"
-
-powershell -ExecutionPolicy Bypass -File scripts\install_jadx.ps1
-set PATH=%CD%\tools\jadx\bin;%PATH%
-
-apkscope doctor
-apkscope scan C:\path\to\app.apk
-```
-
-`set PATH=...` (cmd) and `$env:Path = ...` (PowerShell) only last for the current window.
-To avoid repeating it, point APKScope straight at jadx instead, once:
-
-```bat
-setx APKSCOPE_JADX_PATH "%CD%\tools\jadx\bin\jadx.bat"
-```
-
-(open a new window afterwards). Other settings work the same way, e.g.
-`set APKSCOPE_DATA_DIR=D:\apkscope-data`. To build the dashboard, install
-[Node.js](https://nodejs.org/) and run `cd frontend && npm ci && npm run build`.
+In cmd.exe use `.venv\Scripts\activate.bat` instead of the Activate.ps1 line.
+Settings work the same way, e.g. `set APKSCOPE_DATA_DIR=D:\apkscope-data`. To build the
+dashboard, install [Node.js](https://nodejs.org/) and run `cd frontend && npm ci && npm run build`.
 
 ### Docker
 
 The image builds the dashboard, installs jadx and a JRE, and runs as a non-root user.
+Released images are at `ghcr.io/alanjoseph77/apkscope`; to build your own:
 
 ```bash
 docker build -t apkscope .
@@ -162,10 +196,13 @@ apkscope scan app.apk -o result.json --pdf report.pdf
 apkscope scan app.apk --json | jq '.endpoints[] | select(.likely_api) | .method + " " + .host + .path'
 
 apkscope hosts 1                              # hosts found in scan #1
-apkscope confirm 1 api.example.com --i-am-authorised
+apkscope verify 1 api.example.com             # shows the ownership token to publish
+apkscope confirm 1 api.example.com --i-am-authorised   # checks the proof, then confirms
 apkscope check 1 -H api.example.com --auth-header "Authorization: Bearer <test-account-token>"
 apkscope report 1 --format pdf -o report.pdf
 apkscope serve --port 8000                    # dashboard at /, Swagger UI at /docs
+apkscope setup                                # download jadx (and Java if missing)
+apkscope doctor                               # check the install
 ```
 
 ### API

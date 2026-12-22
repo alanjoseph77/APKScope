@@ -36,6 +36,7 @@ as a severity-ranked report in JSON or PDF, through a CLI or a React dashboard.
 | 4 | Active checks on confirmed hosts: missing auth, BOLA (ID swap), rate limiting, verbose errors, CORS, HTTP vs HTTPS | `checks/` |
 | 5 | Report with severity, OWASP category, evidence and fix advice, exported as JSON and PDF | `reporting/` |
 | 6 | Dashboard: upload, endpoint table with filters, host confirmation and check runner, findings, report download | `frontend/` |
+| 7 | Risk score (0 to 100), finding review (confirmed, false positive, risk accepted, fixed) remembered per app, and **compare two builds** to see new endpoints, findings, secrets and permissions | `triage.py` |
 
 ## Install
 
@@ -179,12 +180,29 @@ docker run --rm -v "$PWD:/work" -v apkscope-data:/data apkscope scan /work/app.a
 
 ### Dashboard
 
+- **Scans**: drop an `.apk` or `.aab`; every scan shows its risk score and severity mix.
+- **Findings**: filter by severity, OWASP category or review state, and mark each finding
+  *Confirmed*, *False positive*, *Risk accepted* or *Fixed* with a note. Verdicts are kept per
+  app, so they carry over to re-runs and new versions; false positives and fixed items leave
+  the risk score.
+- **Endpoints**: split into API, assets, app routes, own-repo files and docs links, each with
+  a confidence level (high: the full URL is in the code; low: the base URL was guessed).
+  Copy a URL or a ready `curl` command, or export CSV.
+- **Secrets**: provider-format keys are high confidence; generic `key = value` matches are
+  rated by randomness, and low-confidence ones are hidden until you ask.
+- **Compare**: pick an older and a newer build to see what changed.
+- Works on phones, with light and dark themes.
+
 `apkscope serve` and open http://127.0.0.1:8000. For frontend development run
 `npm run dev` in `frontend/` (Vite on :5173, proxying `/api` to :8000).
 
-| Endpoints | Hosts & active checks | Findings |
+| Scans | Overview | Findings |
 |---|---|---|
-| ![Endpoints](docs/dashboard-endpoints.png) | ![Hosts](docs/dashboard-hosts.png) | ![Findings](docs/dashboard-findings.png) |
+| ![Scans](docs/dashboard-scans.png) | ![Overview](docs/dashboard-overview.png) | ![Findings](docs/dashboard-findings.png) |
+
+| Endpoints | Hosts & active checks | Compare |
+|---|---|---|
+| ![Endpoints](docs/dashboard-endpoints.png) | ![Hosts](docs/dashboard-hosts.png) | ![Compare](docs/dashboard-compare.png) |
 
 ### CLI
 

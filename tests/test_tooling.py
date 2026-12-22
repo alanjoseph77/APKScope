@@ -130,3 +130,20 @@ def test_setup_reports_download_failure(monkeypatch):
     result = CliRunner().invoke(app, ["setup"])
     assert result.exit_code == 1
     assert "network down" in result.output
+
+
+def test_endpoint_category_and_confidence():
+    from apkscope.schemas import AuthStyle, EndpointOut
+
+    def ep(**kw):
+        base = dict(scheme="https", auth_style=AuthStyle.none, method="UNKNOWN", sources=["url-literal"], likely_api=False)
+        return EndpointOut(**{**base, **kw})
+
+    assert ep(host="docs.expo.dev", path="/guides/linking").category == "docs"
+    assert ep(host="cdn.example.org", path="/img/loading.jpg").category == "asset"
+    retro = ep(host="api.shop.io", path="/v1/users", method="GET", sources=["retrofit"], likely_api=True)
+    assert (retro.category, retro.confidence) == ("api", "high")
+    guess = ep(host="api.shop.io", path="/v1/x", method="GET", sources=["js-hermes-path"], likely_api=True,
+               base_url_inferred=True, base_url_candidates=["https://a.io", "https://b.io"])
+    assert guess.confidence == "low"
+    assert ep(host="shop.io", path="/products", app_route=True).category == "route"

@@ -12,7 +12,9 @@ runner = CliRunner()
 
 def test_version():
     r = runner.invoke(app, ["--version"])
-    assert r.exit_code == 0 and r.stdout.strip() == "0.1.0"
+    from apkscope import __version__
+
+    assert r.exit_code == 0 and r.stdout.strip() == __version__
 
 
 def test_scan_json(tmp_path, isolated_settings, monkeypatch):

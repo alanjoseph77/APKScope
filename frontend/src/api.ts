@@ -15,6 +15,11 @@ export interface ScanSummary {
   created_at: string;
   finished_at: string | null;
   error: string | null;
+  version_name: string | null;
+  app_label: string | null;
+  severity_counts: Partial<Record<Severity, number>>;
+  risk_score: number | null;
+  endpoint_count: number;
 }
 
 export interface StaticIssue { id: string; severity: Severity; title: string; detail: string; location: string | null }
@@ -51,6 +56,22 @@ export interface Endpoint {
   id: number; scheme: string; host: string; path: string; method: string; query_params: string[];
   auth_style: AuthStyle; auth_evidence: string | null; sources: string[]; likely_api: boolean;
   base_url_inferred: boolean; base_url_candidates: string[]; app_route: boolean; app_owned: boolean; occurrences: SourceLocation[];
+  category: "api" | "asset" | "route" | "own_repo" | "docs" | "other"; confidence: Confidence;
+}
+export type Confidence = "high" | "medium" | "low";
+export interface Secret {
+  rule: string; title: string; severity: Severity; redacted: string; fingerprint: string; entropy: number;
+  location: SourceLocation; confidence: Confidence;
+}
+export type Triage = "open" | "confirmed" | "accepted" | "false_positive" | "fixed";
+export const TRIAGE_LABELS: Record<Triage, string> = {
+  open: "Open", confirmed: "Confirmed", accepted: "Risk accepted", false_positive: "False positive", fixed: "Fixed",
+};
+export interface Comparison {
+  base_id: number; head_id: number; base_version: string | null; head_version: string | null;
+  endpoints_added: string[]; endpoints_removed: string[]; hosts_added: string[]; hosts_removed: string[];
+  findings_new: Finding[]; findings_resolved: Finding[]; secrets_added: Secret[]; secrets_removed: Secret[];
+  permissions_added: string[]; permissions_removed: string[];
 }
 export interface Host {
   id: number; host: string; schemes: string[]; endpoint_count: number; non_production: boolean; third_party: boolean; app_owned: boolean;
@@ -60,6 +81,7 @@ export interface Finding {
   id: number; source: "static" | "active"; rule_id: string; severity: Severity; title: string; description: string;
   owasp: string | null; owasp_name: string | null; location: string | null; endpoint: string | null;
   evidence: Record<string, unknown>; recommendation: string | null; check_run_id: number | null;
+  key: string; triage: Triage; triage_note: string | null;
 }
 export interface CheckRun {
   id: number; scan_id: number; status: "queued" | "running" | "done" | "failed"; hosts: string[]; checks: string[];
@@ -130,6 +152,10 @@ export const api = {
   runChecks: (id: number, body: CheckRunRequest) => req<CheckRun>(`/api/scans/${id}/checks`, json(body)),
   runs: (id: number) => req<CheckRun[]>(`/api/scans/${id}/checks`),
   findings: (id: number) => req<Finding[]>(`/api/scans/${id}/findings`),
+  secrets: (id: number) => req<Secret[]>(`/api/scans/${id}/secrets`),
+  triage: (id: number, key: string, status: Triage, note: string | null) =>
+    req<Finding>(`/api/scans/${id}/findings/${key}/triage`, { ...json({ status, note }), method: "PUT" }),
+  compare: (head: number, base: number) => req<Comparison>(`/api/scans/${head}/compare/${base}`),
   reportUrl: (id: number, fmt: "json" | "pdf") => `/api/scans/${id}/report.${fmt}`,
 };
 

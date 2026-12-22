@@ -1,16 +1,53 @@
-import type { ScanDetail } from "../api";
-import { Empty, SeverityBadge, Stat } from "../components/ui";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { api, type Finding, type ScanDetail } from "../api";
+import { Empty, RiskRing, SeverityBadge, SeverityBar, SeverityCounts, Stat, riskLevel } from "../components/ui";
 
 export default function OverviewTab({ scan }: { scan: ScanDetail }) {
+  const [top, setTop] = useState<Finding[]>([]);
+  useEffect(() => {
+    if (scan.status === "done") api.findings(scan.id).then((f) => setTop(f.filter((x) => !["false_positive", "fixed"].includes(x.triage)).slice(0, 5))).catch(() => setTop([]));
+  }, [scan.id, scan.status]);
   const m = scan.manifest;
   const d = scan.decompile;
   const x = scan.extraction_stats as Record<string, number | string[]> | null;
-  if (!m) return <Empty>No manifest data yet.</Empty>;
+  if (!m) return <Empty icon="⏳">No manifest data yet.</Empty>;
   const exported = m.components.filter((c) => c.exported);
   const dangerous = m.permissions.filter((p) => p.protection_level === "dangerous");
 
+  const ready = scan.status === "done";
+  const risk = riskLevel(scan.risk_score);
+
   return (
     <>
+      {ready && (
+        <div className="grid2">
+          <section className="card">
+            <div className="risk">
+              <RiskRing score={scan.risk_score} size="lg" />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="risk-label" style={{ color: risk.color, fontSize: 18 }}>{risk.label}</div>
+                <p className="muted small">Risk score out of 100, from open findings. Mark false positives on the Findings tab and the score updates.</p>
+                <SeverityBar counts={scan.severity_counts} />
+                <div style={{ marginTop: 8 }}><SeverityCounts counts={scan.severity_counts} /></div>
+              </div>
+            </div>
+          </section>
+          <section className="card">
+            <div className="card-head"><h3>Top findings</h3><span className="spacer" /><Link to="findings" className="small">See all →</Link></div>
+            {top.length === 0 ? <Empty icon="✅">No open findings.</Empty> : (
+              <ul className="diff">
+                {top.map((f) => (
+                  <li key={f.id} className="row" style={{ flexWrap: "nowrap" }}>
+                    <SeverityBadge severity={f.severity} />
+                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.title}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      )}
       <div className="stats">
         <Stat label="Target SDK" value={m.target_sdk ?? "?"} />
         <Stat label="Cleartext HTTP" value={<span className={m.cleartext_traffic_effective ? "bad" : "good"}>{m.cleartext_traffic_effective ? "allowed" : "blocked"}</span>} />
@@ -43,7 +80,7 @@ export default function OverviewTab({ scan }: { scan: ScanDetail }) {
       <section className="card">
         <h3>Manifest issues ({m.issues.length})</h3>
         {m.issues.length === 0 ? <Empty>None.</Empty> : (
-          <table className="table">
+          <table className="table stack">
             <tbody>
               {m.issues.map((i, n) => (
                 <tr key={n}><td><SeverityBadge severity={i.severity} /></td><td><b>{i.title}</b><div className="small muted">{i.detail}</div></td><td className="mono small">{i.location}</td></tr>
@@ -55,14 +92,14 @@ export default function OverviewTab({ scan }: { scan: ScanDetail }) {
 
       <section className="card">
         <h3>Exported components ({exported.length})</h3>
-        <table className="table">
+        <div className="table-wrap"><table className="table stack">
           <thead><tr><th>Type</th><th>Name</th><th>Why exported</th><th>Permission</th></tr></thead>
           <tbody>
             {exported.map((c) => (
-              <tr key={c.type + c.name}><td>{c.type}</td><td className="mono small">{c.name}</td><td>{c.exported_reason}</td><td className="mono small">{c.permission ?? c.read_permission ?? <span className="bad">none</span>}</td></tr>
+              <tr key={c.type + c.name}><td data-label="Type">{c.type}</td><td className="mono small">{c.name}</td><td data-label="Why">{c.exported_reason}</td><td data-label="Permission" className="mono small">{c.permission ?? c.read_permission ?? <span className="bad">none</span>}</td></tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       </section>
 
       <div className="grid2">

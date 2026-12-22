@@ -107,7 +107,7 @@ export default function HostsTab({ scanId, ready }: { scanId: number; ready: boo
       <section className="card">
         <h3>Hosts</h3>
         {hosts.length === 0 ? <Empty>{ready ? "No hosts found." : "Waiting for analysis…"}</Empty> : (
-          <table className="table">
+          <table className="table stack">
             <thead><tr><th /><th>Host</th><th>Endpoints</th><th>Schemes</th><th>Status</th><th /></tr></thead>
             <tbody>
               {hosts.map((h) => (

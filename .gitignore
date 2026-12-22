@@ -7,6 +7,9 @@ venv/
 data/
 node_modules/
 frontend/dist/
+apkscope/web/
+dist/
+build/
 tests/fixtures/apks/*.apk
 .coverage
 *.tsbuildinfo

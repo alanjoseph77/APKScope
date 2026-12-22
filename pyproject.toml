@@ -30,8 +30,16 @@ dev = ["pytest>=8", "pytest-cov>=5"]
 [project.scripts]
 apkscope = "apkscope.cli:app"
 
+[project.urls]
+Homepage = "https://github.com/alanjoseph77/APKScope"
+Issues = "https://github.com/alanjoseph77/APKScope/issues"
+
 [tool.setuptools.packages.find]
 include = ["apkscope*"]
+
+[tool.setuptools.package-data]
+# The built dashboard. Release builds copy frontend/dist here (scripts/build_release.py).
+apkscope = ["web/*", "web/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

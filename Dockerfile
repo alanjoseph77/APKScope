@@ -21,14 +21,13 @@ RUN apt-get update \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY apkscope ./apkscope
-RUN pip install --no-cache-dir .
-COPY --from=web /web/dist /app/frontend/dist
+COPY --from=web /web/dist ./apkscope/web
+RUN pip install --no-cache-dir . && rm -rf /app/apkscope
 
 RUN useradd --create-home --uid 1000 apkscope && mkdir -p /data && chown apkscope /data
 USER apkscope
 
 ENV APKSCOPE_DATA_DIR=/data \
-    APKSCOPE_FRONTEND_DIR=/app/frontend/dist \
     PYTHONUNBUFFERED=1
 VOLUME ["/data"]
 EXPOSE 8000

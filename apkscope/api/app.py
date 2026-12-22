@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from apkscope import __version__
@@ -60,6 +60,15 @@ def _mount_dashboard(app: FastAPI) -> None:
     dist = get_settings().frontend_dir
     index = dist / "index.html"
     if not index.is_file():
+
+        @app.get("/", include_in_schema=False)
+        def no_dashboard() -> HTMLResponse:
+            return HTMLResponse(
+                "<h1>APKScope API is running</h1><p>The dashboard is not bundled with this "
+                "install. Install a release build (see the README), or run <code>npm run "
+                "build</code> in frontend/. The API docs are at <a href='/docs'>/docs</a>.</p>"
+            )
+
         return
     if (dist / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
